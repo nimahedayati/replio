@@ -1,5 +1,5 @@
 
-name: Replio Android Release
+name: Replio Android Build
 
 on:
   push:
@@ -12,14 +12,12 @@ permissions:
 
 jobs:
   build:
-    name: Build & Publish APK
+    name: Build & Release APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Setup JDK
         uses: actions/setup-java@v4
@@ -31,25 +29,17 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant Execute Permission
-        run: chmod +x gradlew
-
-      - name: Build Release APK
-        run: ./gradlew assembleRelease
-
-      - name: Generate Release Tag
-        id: release
+      - name: Build Debug APK
         run: |
-          TAG="build-${GITHUB_RUN_NUMBER}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Replio $TAG" >> "$GITHUB_OUTPUT"
+          chmod +x gradlew
+          ./gradlew assembleDebug
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.release.outputs.tag }}
-          name: ${{ steps.release.outputs.name }}
+          tag_name: build-${{ github.run_number }}
+          name: Replio Build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          files: app/build/outputs/apk/release/*.apk
+          files: app/build/outputs/apk/debug/app-debug.apk
           generate_release_notes: true
           make_latest: true
