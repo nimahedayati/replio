@@ -40,6 +40,9 @@ interface ContactMemoryDao {
     @Delete
     suspend fun delete(contact: ContactMemoryEntity)
 
+    @Query("DELETE FROM contact_memories WHERE notes = '' AND customToneId IS NULL AND preferredGreeting = ''")
+    suspend fun clearUnannotatedContacts()
+
     @Query("DELETE FROM contact_memories")
     suspend fun clearAll()
 }

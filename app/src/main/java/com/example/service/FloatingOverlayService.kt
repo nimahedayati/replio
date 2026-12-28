@@ -26,9 +26,13 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.res.ResourcesCompat
 import com.example.MainActivity
 import com.example.NegarApplication
 import com.example.R
+import com.example.data.model.DraftReviewFeedback
+import com.example.data.model.DraftReviewResult
+import com.example.data.model.DraftReviewVerdict
 import com.example.data.model.GenerationResult
 import com.example.data.model.QuickRefinements
 import kotlinx.coroutines.CoroutineScope
@@ -40,8 +44,10 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Foreground Service managing the draggable floating bubble and expandable
- * Persian AI reply panel over Telegram. Never auto-sends any message.
+ * Foreground Service managing the draggable floating bubble and minimal expandable
+ * Persian AI reply panel over Telegram. Supports generating replies, refining them,
+ * and reviewing/improving the user's own typed draft with tone/vibe warnings.
+ * Never auto-sends any message.
  */
 class FloatingOverlayService : Service() {
 
@@ -161,7 +167,6 @@ class FloatingOverlayService : Service() {
                     if (!moved) {
                         togglePanel()
                     } else {
-                        // Snap smoothly to nearest edge
                         val mid = resources.displayMetrics.widthPixels / 2
                         params.x = if (params.x + dp(28) >= mid) {
                             resources.displayMetrics.widthPixels - dp(64)
@@ -204,6 +209,7 @@ class FloatingOverlayService : Service() {
         val btnClose = view.findViewById<TextView>(R.id.btn_close_panel)
         val btnToggleActive = view.findViewById<TextView>(R.id.btn_toggle_active)
         val btnGenerate = view.findViewById<TextView>(R.id.btn_generate)
+        val btnImproveDraft = view.findViewById<TextView>(R.id.btn_improve_draft)
         val btnInsert = view.findViewById<TextView>(R.id.btn_insert)
         val btnCopy = view.findViewById<TextView>(R.id.btn_copy)
         val btnApplyRefine = view.findViewById<TextView>(R.id.btn_apply_refine)
@@ -211,10 +217,9 @@ class FloatingOverlayService : Service() {
         val etRefine = view.findViewById<EditText>(R.id.et_custom_refine)
         val chipContainer = view.findViewById<LinearLayout>(R.id.refine_chips_container)
         val bodyTypeface = runCatching {
-            androidx.core.content.res.ResourcesCompat.getFont(this, R.font.estedad)
+            ResourcesCompat.getFont(this, R.font.estedad)
         }.getOrNull()
 
-        // Dynamically allow keyboard focus only when user taps the custom refine text field
         etRefine.setOnTouchListener { v, event ->
             if (event.action == MotionEvent.ACTION_DOWN) {
                 setPanelFocusable(true)
@@ -224,6 +229,7 @@ class FloatingOverlayService : Service() {
         }
 
         btnClose.setOnClickListener {
+            customRefineRow.visibility = View.GONE
             setPanelFocusable(false)
             collapsePanel()
         }
@@ -236,6 +242,11 @@ class FloatingOverlayService : Service() {
         btnGenerate.setOnClickListener {
             setPanelFocusable(false)
             triggerGeneration(refineInstruction = null)
+        }
+
+        btnImproveDraft.setOnClickListener {
+            setPanelFocusable(false)
+            triggerImproveUserDraft()
         }
 
         btnApplyRefine.setOnClickListener {
@@ -281,7 +292,6 @@ class FloatingOverlayService : Service() {
             }
         }
 
-        // Minimal chip strip: top quick refinements + toggleable custom refine chip
         QuickRefinements.all.take(3).forEach { chipOption ->
             val chip = TextView(this).apply {
                 text = chipOption.labelFa
@@ -333,27 +343,76 @@ class FloatingOverlayService : Service() {
     }
 
     private fun triggerGeneration(refineInstruction: String?) {
-        val snapshot = ConversationStateHolder.activeSnapshot.value
-        if (snapshot == null) {
-            ConversationStateHolder.setError("ابتدا یک چت در تلگرام باز کنید تا پیام‌ها خوانده شوند.")
-            return
-        }
         if (ConversationStateHolder.isGenerating.value) return
-
         val previousDraft = ConversationStateHolder.currentDraft.value.takeIf { it.isNotBlank() }
 
         serviceScope.launch {
             ConversationStateHolder.setGenerating(true)
             ConversationStateHolder.setError(null)
+            ConversationStateHolder.clearReviewFeedback()
+
+            // Fresh lightweight read so brand-new messages aren't missed
+            val freshSnapshot = TelegramAccessibilityService.getInstance()?.refreshSnapshotNow()
+                ?: ConversationStateHolder.activeSnapshot.value
+
+            if (freshSnapshot == null) {
+                ConversationStateHolder.setError("ابتدا یک چت در تلگرام باز کنید.")
+                ConversationStateHolder.setGenerating(false)
+                return@launch
+            }
+
             when (
                 val result = repository.generateReplyForSnapshot(
-                    snapshot = snapshot,
+                    snapshot = freshSnapshot,
                     previousDraft = if (!refineInstruction.isNullOrBlank()) previousDraft else null,
                     refineInstruction = refineInstruction
                 )
             ) {
-                is GenerationResult.Success -> ConversationStateHolder.setDraft(result.text)
+                is GenerationResult.Success -> ConversationStateHolder.setDraft(result.text, feedback = null)
                 is GenerationResult.Error -> ConversationStateHolder.setError(result.messageFa)
+            }
+            ConversationStateHolder.setGenerating(false)
+        }
+    }
+
+    private fun triggerImproveUserDraft() {
+        if (ConversationStateHolder.isGenerating.value) return
+
+        serviceScope.launch {
+            ConversationStateHolder.setGenerating(true)
+            ConversationStateHolder.setError(null)
+
+            val accessibility = TelegramAccessibilityService.getInstance()
+            val freshSnapshot = accessibility?.refreshSnapshotNow()
+                ?: ConversationStateHolder.activeSnapshot.value
+
+            val userDraft = accessibility?.captureCurrentComposerText()?.takeIf { it.isNotBlank() }
+                ?: freshSnapshot?.composerDraft?.takeIf { it.isNotBlank() }
+                ?: ""
+
+            if (freshSnapshot == null) {
+                ConversationStateHolder.setError("ابتدا یک چت در تلگرام باز کنید.")
+                ConversationStateHolder.setGenerating(false)
+                return@launch
+            }
+
+            if (userDraft.isBlank()) {
+                ConversationStateHolder.setError("اول متن خودتان را در کادر تایپ تلگرام بنویسید.")
+                ConversationStateHolder.setGenerating(false)
+                return@launch
+            }
+
+            when (val result = repository.reviewAndImproveDraft(freshSnapshot, userDraft)) {
+                is DraftReviewResult.Success -> {
+                    ConversationStateHolder.setDraft(
+                        draft = result.improvedText,
+                        feedback = DraftReviewFeedback(
+                            verdict = result.verdict,
+                            messageFa = result.feedbackFa
+                        )
+                    )
+                }
+                is DraftReviewResult.Error -> ConversationStateHolder.setError(result.messageFa)
             }
             ConversationStateHolder.setGenerating(false)
         }
@@ -389,13 +448,34 @@ class FloatingOverlayService : Service() {
         }
 
         serviceScope.launch {
+            ConversationStateHolder.reviewFeedback.collectLatest { feedback ->
+                panelView?.let { v ->
+                    val tv = v.findViewById<TextView>(R.id.tv_review_feedback)
+                    if (feedback == null) {
+                        tv.visibility = View.GONE
+                    } else {
+                        val (prefix, bgRes, colorHex) = when (feedback.verdict) {
+                            DraftReviewVerdict.CAUTION -> Triple("⚠ ", R.drawable.bg_overlay_feedback_warn, "#FDE68A")
+                            DraftReviewVerdict.GOOD -> Triple("✓ ", R.drawable.bg_overlay_feedback_ok, "#A7F3D0")
+                            DraftReviewVerdict.IMPROVE -> Triple("✦ ", R.drawable.bg_overlay_btn_review, "#BAE6FD")
+                        }
+                        tv.text = "$prefix${feedback.messageFa}"
+                        tv.setBackgroundResource(bgRes)
+                        tv.setTextColor(Color.parseColor(colorHex))
+                        tv.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+
+        serviceScope.launch {
             ConversationStateHolder.currentDraft.collectLatest { draft ->
                 panelView?.let { v ->
                     val draftTv = v.findViewById<TextView>(R.id.tv_draft_output)
                     draftTv.text = if (draft.isNotBlank()) {
                         draft
                     } else {
-                        "آماده تولید پاسخ..."
+                        "آماده تولید یا بررسی متن..."
                     }
                 }
             }
@@ -406,9 +486,12 @@ class FloatingOverlayService : Service() {
                 panelView?.let { v ->
                     val progress = v.findViewById<ProgressBar>(R.id.progress_generating)
                     val genBtn = v.findViewById<TextView>(R.id.btn_generate)
+                    val improveBtn = v.findViewById<TextView>(R.id.btn_improve_draft)
                     progress.visibility = if (loading) View.VISIBLE else View.GONE
                     genBtn.isEnabled = !loading
+                    improveBtn.isEnabled = !loading
                     genBtn.alpha = if (loading) 0.6f else 1f
+                    improveBtn.alpha = if (loading) 0.6f else 1f
                 }
             }
         }
@@ -445,6 +528,10 @@ class FloatingOverlayService : Service() {
     private fun expandPanel() {
         panelView?.visibility = View.VISIBLE
         isPanelExpanded = true
+        // Lightly refresh active chat name when opening overlay
+        serviceScope.launch {
+            TelegramAccessibilityService.getInstance()?.refreshSnapshotNow()
+        }
     }
 
     private fun collapsePanel() {

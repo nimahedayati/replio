@@ -111,4 +111,67 @@ object PromptBuilder {
             "user" to userPrompt.trim()
         )
     }
+
+    /**
+     * Builds a prompt that evaluates the user's own typed draft for tone, emotional impact,
+     * clarity, and potential misunderstandings, then returns a polished version as strict JSON.
+     */
+    fun buildDraftReviewMessages(
+        persona: PersonaEntity,
+        contact: ContactMemoryEntity?,
+        contactDisplayName: String,
+        isGroupChat: Boolean,
+        recentMessages: List<ChatMessage>,
+        userDraft: String
+    ): List<Pair<String, String>> {
+        val tone = contact?.customToneId?.takeIf { it.isNotBlank() }?.let { ReplyTone.fromId(it) }
+            ?: ReplyTone.fromId(persona.defaultToneId)
+        val language = LanguagePreference.fromId(persona.languagePrefId)
+
+        val systemPrompt = buildString {
+            appendLine("تو یک مشاور هوشمند، دلسوز و صادق برای بررسی و بهبود متن پیام‌ها قبل از ارسال در تلگرام هستی.")
+            appendLine("کاربر یک پیش‌نویس نوشته است. وظیفه تو این است که:")
+            appendLine("1) لحن، ادب، شفافیت، غلط‌های نگارشی و تأثیر احساسی این متن را نسبت به مکالمه اخیر و نسبت کاربر با مخاطب بسنجی.")
+            appendLine("2) اگر متن سرد، تند، طعنه‌آمیز، پرخاشگرانه، مبهم، عجولانه یا نامناسب برای ارسال در این لحظه است، verdict را دقیقاً \"caution\" بگذار و خیلی محترمانه و صادقانه بگو چرا الان خوب نیست این را بفرستد (مثلاً حس خوبی نمی‌دهد یا ممکن است سوءتفاهم ایجاد کند).")
+            appendLine("3) اگر متن قابل قبول است اما می‌تواند روان‌تر، محترمانه‌تر یا طبیعی‌تر شود، verdict را \"improve\" بگذار.")
+            appendLine("4) اگر متن خیلی خوب و آماده ارسال است، verdict را \"good\" بگذار و فقط یک نکته مثبت کوتاه بنویس (و در صورت نیاز همان متن یا نسخه خیلی تمیزترش را برگردان).")
+            appendLine("5) در بخش improved، یک نسخه بازنویسی‌شده و آماده ارسال مطابق سبک نوشتاری کاربر بنویس.")
+            appendLine("سبک مطلوب کاربر: ${tone.labelFa} (${tone.promptHint})")
+            appendLine("زبان: ${language.promptHint}")
+            if (persona.customRules.isNotBlank()) {
+                appendLine("قواعد کاربر: ${persona.customRules}")
+            }
+            if (persona.styleSamples.isNotBlank()) {
+                appendLine("نمونه لحن کاربر:")
+                persona.styleSamples.lines().map { it.trim() }.filter { it.isNotBlank() }.take(4)
+                    .forEach { appendLine("- $it") }
+            }
+            appendLine("مخاطب: $contactDisplayName (${if (isGroupChat) "گروه" else "چت خصوصی"})")
+            if (contact != null) {
+                appendLine("نسبت: ${ContactRelation.fromId(contact.relationId).labelFa}")
+                if (contact.notes.isNotBlank()) appendLine("یادداشت مخاطب: ${contact.notes}")
+            }
+            appendLine()
+            appendLine("خروجی باید دقیقاً و فقط یک شیء JSON معتبر بدون هیچ متن اضافه باشد با این کلیدها:")
+            appendLine("{\"verdict\":\"caution|improve|good\",\"feedback\":\"توضیح کوتاه، صادقانه و دوستانه فارسی در ۱ تا ۲ جمله\",\"improved\":\"متن نهایی بهترشده آماده ارسال\"}")
+        }
+
+        val userPrompt = buildString {
+            if (recentMessages.isNotEmpty()) {
+                appendLine("پیام‌های اخیر مکالمه:")
+                recentMessages.forEach { msg ->
+                    val speaker = if (msg.isOutgoing) "من" else (msg.senderName?.takeIf { it.isNotBlank() } ?: contactDisplayName)
+                    appendLine("$speaker: ${msg.text}")
+                }
+                appendLine()
+            }
+            appendLine("متنی که الان نوشته‌ام و می‌خواهم بررسی و بهتر شود:")
+            appendLine(userDraft.trim())
+        }
+
+        return listOf(
+            "system" to systemPrompt.trim(),
+            "user" to userPrompt.trim()
+        )
+    }
 }

@@ -11,6 +11,8 @@ import com.example.data.model.AssistantConfig
 import com.example.data.model.ChatMessage
 import com.example.data.model.ConnectionTestResult
 import com.example.data.model.ConversationSnapshot
+import com.example.data.model.DraftReviewFeedback
+import com.example.data.model.DraftReviewResult
 import com.example.data.model.GenerationResult
 import com.example.service.ConversationStateHolder
 import com.example.util.SystemPermissionsHelper
@@ -31,7 +33,9 @@ data class PermissionStatus(
 data class SandboxUiState(
     val contactName: String = "علی رضایی",
     val sampleConversation: String = "سلام خوبی؟ فردا عصر وقت داری بریم درباره پروژه جدید صحبت کنیم؟",
+    val userDraftToReview: String = "باشه اصلاً هر طور خودت می‌دونی، من وقت ندارم",
     val generatedDraft: String = "",
+    val reviewFeedback: DraftReviewFeedback? = null,
     val isLoading: Boolean = false,
     val error: String? = null
 )
@@ -173,6 +177,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearUnannotatedContacts() {
+        viewModelScope.launch {
+            repository.clearUnannotatedContacts()
+            _snackbarMessage.value = "مخاطبان خودکار بدون یادداشت پاک شدند"
+        }
+    }
+
     fun clearAllMemories() {
         viewModelScope.launch {
             repository.clearAllMemories()
@@ -181,11 +192,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateSandboxInput(contactName: String? = null, sampleText: String? = null) {
+    fun updateSandboxInput(
+        contactName: String? = null,
+        sampleText: String? = null,
+        userDraft: String? = null
+    ) {
         _sandboxState.value = _sandboxState.value.copy(
             contactName = contactName ?: _sandboxState.value.contactName,
-            sampleConversation = sampleText ?: _sandboxState.value.sampleConversation
+            sampleConversation = sampleText ?: _sandboxState.value.sampleConversation,
+            userDraftToReview = userDraft ?: _sandboxState.value.userDraftToReview
         )
+    }
+
+    fun runSandboxReview() {
+        val current = _sandboxState.value
+        if (current.isLoading) return
+        val draft = current.userDraftToReview.trim()
+        if (draft.isEmpty()) {
+            _sandboxState.value = current.copy(error = "ابتدا متن خودتان را برای بررسی بنویسید.")
+            return
+        }
+
+        val parsedMessages = current.sampleConversation.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .map { line ->
+                when {
+                    line.startsWith("من:") -> ChatMessage(line.removePrefix("من:").trim(), isOutgoing = true)
+                    line.startsWith("Me:", ignoreCase = true) -> ChatMessage(line.substring(3).trim(), isOutgoing = true)
+                    else -> ChatMessage(line, isOutgoing = false, senderName = current.contactName)
+                }
+            }
+
+        val fakeSnapshot = ConversationSnapshot(
+            messengerId = "telegram",
+            packageName = "org.telegram.messenger",
+            contactName = current.contactName.ifBlank { "مخاطب نمونه" },
+            isHeaderVerified = false,
+            messages = parsedMessages,
+            signature = "sandbox_review_${System.currentTimeMillis()}"
+        )
+
+        viewModelScope.launch {
+            _sandboxState.value = current.copy(isLoading = true, error = null, reviewFeedback = null)
+            when (val result = repository.reviewAndImproveDraft(fakeSnapshot, draft)) {
+                is DraftReviewResult.Success -> _sandboxState.value = _sandboxState.value.copy(
+                    generatedDraft = result.improvedText,
+                    reviewFeedback = DraftReviewFeedback(result.verdict, result.feedbackFa),
+                    isLoading = false,
+                    error = null
+                )
+                is DraftReviewResult.Error -> _sandboxState.value = _sandboxState.value.copy(
+                    isLoading = false,
+                    error = result.messageFa
+                )
+            }
+        }
     }
 
     fun runSandboxGeneration(refineInstruction: String? = null) {
@@ -214,7 +276,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         viewModelScope.launch {
-            _sandboxState.value = current.copy(isLoading = true, error = null)
+            _sandboxState.value = current.copy(isLoading = true, error = null, reviewFeedback = null)
             val result = repository.generateReplyForSnapshot(
                 snapshot = fakeSnapshot,
                 previousDraft = if (!refineInstruction.isNullOrBlank()) current.generatedDraft.takeIf { it.isNotBlank() } else null,
@@ -223,6 +285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _sandboxState.value = when (result) {
                 is GenerationResult.Success -> _sandboxState.value.copy(
                     generatedDraft = result.text,
+                    reviewFeedback = null,
                     isLoading = false,
                     error = null
                 )

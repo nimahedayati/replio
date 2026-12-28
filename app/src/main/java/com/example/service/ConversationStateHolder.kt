@@ -1,6 +1,7 @@
 package com.example.service
 
 import com.example.data.model.ConversationSnapshot
+import com.example.data.model.DraftReviewFeedback
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +26,9 @@ object ConversationStateHolder {
 
     private val _currentDraft = MutableStateFlow("")
     val currentDraft: StateFlow<String> = _currentDraft.asStateFlow()
+
+    private val _reviewFeedback = MutableStateFlow<DraftReviewFeedback?>(null)
+    val reviewFeedback: StateFlow<DraftReviewFeedback?> = _reviewFeedback.asStateFlow()
 
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
@@ -67,9 +71,14 @@ object ConversationStateHolder {
         _errorMessage.value = null
     }
 
-    fun setDraft(draft: String) {
+    fun setDraft(draft: String, feedback: DraftReviewFeedback? = null) {
         _currentDraft.value = draft
+        _reviewFeedback.value = feedback
         _errorMessage.value = null
+    }
+
+    fun clearReviewFeedback() {
+        _reviewFeedback.value = null
     }
 
     fun setGenerating(generating: Boolean) {
@@ -87,6 +96,7 @@ object ConversationStateHolder {
     fun clearConversation() {
         _activeSnapshot.value = null
         _currentDraft.value = ""
+        _reviewFeedback.value = null
         _errorMessage.value = null
         _lastUpdatedSignature.value = ""
     }

@@ -203,7 +203,8 @@ fun NegarApp(viewModel: MainViewModel) {
                             contacts = contacts,
                             onSaveContact = viewModel::saveContact,
                             onToggleEnabled = viewModel::toggleContactEnabled,
-                            onDeleteContact = viewModel::deleteContact
+                            onDeleteContact = viewModel::deleteContact,
+                            onClearUnannotated = viewModel::clearUnannotatedContacts
                         )
 
                         NegarTab.SETTINGS -> SettingsScreen(
@@ -227,6 +228,7 @@ fun NegarApp(viewModel: MainViewModel) {
             state = sandboxState,
             onUpdateInput = viewModel::updateSandboxInput,
             onGenerate = viewModel::runSandboxGeneration,
+            onReviewMyDraft = viewModel::runSandboxReview,
             onDismiss = { showSandbox = false },
             onCopied = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
         )

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
@@ -62,11 +63,17 @@ fun ContactsScreen(
     contacts: List<ContactMemoryEntity>,
     onSaveContact: (ContactMemoryEntity) -> Unit,
     onToggleEnabled: (ContactMemoryEntity) -> Unit,
-    onDeleteContact: (ContactMemoryEntity) -> Unit
+    onDeleteContact: (ContactMemoryEntity) -> Unit,
+    onClearUnannotated: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var editingContact by remember { mutableStateOf<ContactMemoryEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showCleanupConfirm by remember { mutableStateOf(false) }
+
+    val unannotatedCount = remember(contacts) {
+        contacts.count { it.notes.isBlank() && it.customToneId == null && it.preferredGreeting.isBlank() }
+    }
 
     val filtered = remember(contacts, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -88,17 +95,36 @@ fun ContactsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Column(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    Text(
-                        text = "حافظه مخاطبان",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "مخاطبان تلگرام به‌صورت خودکار اینجا ثبت می‌شوند؛ می‌توانید لحن و نکات هر نفر را جداگانه تنظیم کنید.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "حافظه مخاطبان",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "مخاطبان تأییدشده هنگام تولید یا بررسی پاسخ اینجا ذخیره می‌شوند.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (unannotatedCount > 0) {
+                        TextButton(onClick = { showCleanupConfirm = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.CleaningServices,
+                                contentDescription = "پاکسازی",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("پاکسازی ($unannotatedCount)")
+                        }
+                    }
                 }
             }
 
@@ -185,6 +211,27 @@ fun ContactsScreen(
             onSave = {
                 onSaveContact(it)
                 editingContact = null
+            }
+        )
+    }
+
+    if (showCleanupConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCleanupConfirm = false },
+            title = { Text("پاکسازی مخاطبان بدون یادداشت؟") },
+            text = {
+                Text("$unannotatedCount مخاطب بدون یادداشت و بدون تنظیم لحن اختصاصی حذف می‌شوند. مخاطبانی که ویرایش کرده‌اید دست‌نخورده باقی می‌مانند.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearUnannotated()
+                        showCleanupConfirm = false
+                    }
+                ) { Text("پاکسازی") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleanupConfirm = false }) { Text("انصراف") }
             }
         )
     }

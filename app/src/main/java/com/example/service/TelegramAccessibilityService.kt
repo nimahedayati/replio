@@ -7,7 +7,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import com.example.NegarApplication
+import com.example.data.model.ConversationSnapshot
 import com.example.data.model.GenerationResult
 import com.example.messenger.MessengerRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -21,7 +23,8 @@ import java.lang.ref.WeakReference
 
 /**
  * Optimized Accessibility Service that observes only supported messengers (Phase 1: Telegram),
- * debounces UI churn, deduplicates conversation signatures, and supports draft insertion ONLY.
+ * debounces UI churn, deduplicates conversation signatures, strictly validates toolbar headers
+ * (never creating junk contacts on scroll), and supports draft reading/insertion ONLY.
  *
  * Zero auto-send capability exists in this service by design.
  */
@@ -42,7 +45,6 @@ class TelegramAccessibilityService : AccessibilityService() {
         instanceRef = WeakReference(this)
         ConversationStateHolder.setAccessibilityConnected(true)
 
-        // Ensure package scoping stays synchronized with registered MessengerAdapters
         serviceInfo = serviceInfo?.apply {
             packageNames = registry.allSupportedPackages().toTypedArray()
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
@@ -70,36 +72,46 @@ class TelegramAccessibilityService : AccessibilityService() {
         debounceJob?.cancel()
         debounceJob = serviceScope.launch {
             delay(debounceMs)
-            processActiveWindow(pkg, adapter)
+            processActiveWindow(pkg, adapter, forceRefresh = false)
         }
     }
 
     private suspend fun processActiveWindow(
         packageName: String,
-        adapter: com.example.messenger.MessengerAdapter
-    ) {
-        val root = rootInActiveWindow ?: return
+        adapter: com.example.messenger.MessengerAdapter,
+        forceRefresh: Boolean
+    ): ConversationSnapshot? {
+        val root = findTargetMessengerRoot() ?: return null
         val config = repository.getCurrentConfig()
         val widthPx = resources.displayMetrics.widthPixels
+        val heightPx = resources.displayMetrics.heightPixels
 
         val snapshot = runCatching {
             adapter.extractSnapshot(
                 rootNode = root,
                 packageName = packageName,
                 screenWidthPx = widthPx,
+                screenHeightPx = heightPx,
                 maxMessages = config.contextWindowSize
             )
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return null
 
-        // Signature diffing ensures minor UI updates (clock tick, scroll jitter) never spam AI/DB
-        if (snapshot.signature == lastSignature) return
-        val isNewIncoming = snapshot.latestIncomingMessage != null
+        val isChanged = snapshot.signature != lastSignature
+        if (!isChanged && !forceRefresh) {
+            return snapshot
+        }
         lastSignature = snapshot.signature
 
         ConversationStateHolder.publishSnapshot(snapshot)
-        repository.recordObservedContact(snapshot)
 
-        if (config.autoGenerateOnNewMessage && isNewIncoming && config.isReadyForRequests) {
+        // Only update already-known contacts silently; never auto-insert random scroll headers!
+        if (snapshot.isHeaderVerified) {
+            repository.recordObservedContact(snapshot, allowCreate = false)
+        }
+
+        if (!forceRefresh && isChanged && config.autoGenerateOnNewMessage &&
+            snapshot.latestIncomingMessage != null && config.isReadyForRequests
+        ) {
             autoGenJob?.cancel()
             autoGenJob = serviceScope.launch {
                 if (ConversationStateHolder.isGenerating.value) return@launch
@@ -111,6 +123,27 @@ class TelegramAccessibilityService : AccessibilityService() {
                 ConversationStateHolder.setGenerating(false)
             }
         }
+        return snapshot
+    }
+
+    /**
+     * Performs an immediate lightweight window read right before generating or reviewing text.
+     */
+    suspend fun refreshSnapshotNow(): ConversationSnapshot? {
+        val root = findTargetMessengerRoot() ?: return ConversationStateHolder.activeSnapshot.value
+        val pkg = root.packageName?.toString() ?: lastPackageName
+        val adapter = registry.findAdapter(pkg) ?: return ConversationStateHolder.activeSnapshot.value
+        return processActiveWindow(pkg, adapter, forceRefresh = true)
+    }
+
+    /**
+     * Reads the live draft text currently sitting in Telegram's composer box.
+     */
+    fun captureCurrentComposerText(): String {
+        val root = findTargetMessengerRoot() ?: return ""
+        val pkg = root.packageName?.toString() ?: lastPackageName
+        val adapter = registry.findAdapter(pkg) ?: return ""
+        return runCatching { adapter.readComposerDraft(root) }.getOrDefault("")
     }
 
     /**
@@ -134,18 +167,16 @@ class TelegramAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Safe fallback: copy to clipboard so the user can paste immediately
         copyToClipboard(this, text)
         ConversationStateHolder.setStatusMessage("کادر تایپ در دسترس نبود؛ متن در حافظه کپی شد.")
         return false
     }
 
-    private fun findTargetMessengerRoot(): android.view.accessibility.AccessibilityNodeInfo? {
+    private fun findTargetMessengerRoot(): AccessibilityNodeInfo? {
         val primary = rootInActiveWindow
         if (primary != null && registry.findAdapter(primary.packageName?.toString()) != null) {
             return primary
         }
-        // When the overlay panel has temporary focus, search interactive windows for Telegram
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             for (window in windows) {
                 val root = window.root ?: continue

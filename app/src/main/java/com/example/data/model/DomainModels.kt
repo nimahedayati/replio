@@ -19,6 +19,8 @@ data class ConversationSnapshot(
     val contactName: String,
     val contactSubtitle: String? = null,
     val isGroupChat: Boolean = false,
+    val isHeaderVerified: Boolean = false,
+    val composerDraft: String = "",
     val messages: List<ChatMessage> = emptyList(),
     val capturedAtMillis: Long = System.currentTimeMillis(),
     val signature: String = ""
@@ -174,6 +176,36 @@ data class AssistantConfig(
 sealed class GenerationResult {
     data class Success(val text: String, val modelUsed: String) : GenerationResult()
     data class Error(val messageFa: String) : GenerationResult()
+}
+
+enum class DraftReviewVerdict(val id: String, val labelFa: String) {
+    GOOD("good", "آماده ارسال"),
+    IMPROVE("improve", "پیشنهاد بهبود"),
+    CAUTION("caution", "توصیه به تجدیدنظر")
+    ;
+
+    companion object {
+        fun fromRaw(raw: String?): DraftReviewVerdict = when (raw?.trim()?.lowercase()) {
+            "caution", "warning", "risky", "bad" -> CAUTION
+            "good", "ok", "ready", "safe" -> GOOD
+            else -> IMPROVE
+        }
+    }
+}
+
+data class DraftReviewFeedback(
+    val verdict: DraftReviewVerdict,
+    val messageFa: String
+)
+
+sealed class DraftReviewResult {
+    data class Success(
+        val verdict: DraftReviewVerdict,
+        val feedbackFa: String,
+        val improvedText: String,
+        val modelUsed: String
+    ) : DraftReviewResult()
+    data class Error(val messageFa: String) : DraftReviewResult()
 }
 
 data class ConnectionTestResult(

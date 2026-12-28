@@ -24,6 +24,7 @@ interface MessengerAdapter {
         rootNode: AccessibilityNodeInfo,
         packageName: String,
         screenWidthPx: Int,
+        screenHeightPx: Int,
         maxMessages: Int
     ): ConversationSnapshot?
 
@@ -32,6 +33,12 @@ interface MessengerAdapter {
      * Never returns a send button.
      */
     fun findComposerNode(rootNode: AccessibilityNodeInfo): AccessibilityNodeInfo?
+
+    /**
+     * Reads whatever draft text the user has currently typed inside the composer box.
+     * Returns empty string when empty or only showing a placeholder hint.
+     */
+    fun readComposerDraft(rootNode: AccessibilityNodeInfo): String
 
     /**
      * Inserts a draft directly into the composer input WITHOUT ever sending it.

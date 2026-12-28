@@ -1,6 +1,7 @@
 package com.example.messenger
 
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.data.model.ChatMessage
@@ -10,8 +11,9 @@ import java.security.MessageDigest
 /**
  * Phase 1 adapter for official Telegram and popular Telegram forks (Plus, Nekogram, Telegram X).
  *
- * Uses resilient multi-strategy heuristics because Telegram renders chat rows with custom views
- * and varies accessibility metadata across versions. Never locates or clicks send buttons.
+ * Uses strict toolbar-anchored contact header detection (via the Back button & message list bounds)
+ * to prevent status bar clocks, pinned banners, channel posts, or scrolled bubbles from ever being
+ * misidentified as contact names. Never locates or clicks send buttons.
  */
 class TelegramAdapter : MessengerAdapter {
 
@@ -30,21 +32,43 @@ class TelegramAdapter : MessengerAdapter {
         rootNode: AccessibilityNodeInfo,
         packageName: String,
         screenWidthPx: Int,
+        screenHeightPx: Int,
         maxMessages: Int
     ): ConversationSnapshot? {
-        val composer = findComposerNode(rootNode)
-        // If there is no message composer input on screen, user is likely on chat list or settings.
-        if (composer == null) return null
+        val rootPkg = rootNode.packageName?.toString().orEmpty()
+        if (rootPkg.isNotBlank() && !supportsPackage(rootPkg)) return null
 
+        val composer = findComposerNode(rootNode) ?: return null
         val composerBounds = Rect().also { composer.getBoundsInScreen(it) }
-        val topHeaderCutoff = (composerBounds.top * 0.20f).toInt().coerceAtLeast(160)
+        val effectiveHeight = if (screenHeightPx > 0) screenHeightPx else (composerBounds.bottom + 120).coerceAtLeast(1200)
 
-        val headerCandidates = mutableListOf<Pair<Rect, String>>()
+        // Status bar top region (never parse clocks, battery %, notification icons as chat title)
+        val statusBarFloor = (effectiveHeight * 0.025f).toInt().coerceIn(36, 130)
+        // Strict ceiling for the single ActionBar/Toolbar strip
+        val toolbarMaxBottom = (effectiveHeight * 0.145f).toInt().coerceIn(190, 380)
+
+        val backButtonBounds = findHeaderBackButtonBounds(rootNode, statusBarFloor, toolbarMaxBottom)
+        val messageListTop = findMessageListTop(rootNode, statusBarFloor, composerBounds.top)
+
+        // Header bottom is strictly bounded above the message list (or aligned to the Back button row)
+        val strictHeaderBottom = when {
+            backButtonBounds != null -> (backButtonBounds.bottom + 24).coerceAtMost(toolbarMaxBottom)
+            messageListTop != null -> messageListTop.coerceAtMost(toolbarMaxBottom)
+            else -> (statusBarFloor + (effectiveHeight * 0.075f).toInt()).coerceAtMost(toolbarMaxBottom)
+        }
+        val strictHeaderTop = (backButtonBounds?.top?.minus(24) ?: statusBarFloor)
+            .coerceAtLeast(statusBarFloor - 8)
+
+        val headerCandidates = mutableListOf<HeaderCandidate>()
         val messageCandidates = mutableListOf<IndexedNode>()
 
         traverseTree(rootNode, depth = 0) { node ->
+            val nodePkg = node.packageName?.toString().orEmpty()
+            if (nodePkg.isNotBlank() && !supportsPackage(nodePkg)) return@traverseTree
+
             val bounds = Rect().also { node.getBoundsInScreen(it) }
             if (bounds.isEmpty || bounds.width() < 20 || bounds.height() < 16) return@traverseTree
+            if (!node.isVisibleToUser) return@traverseTree
 
             val className = node.className?.toString().orEmpty()
             if (node.isEditable || className.contains("EditText", ignoreCase = true)) {
@@ -56,53 +80,75 @@ class TelegramAdapter : MessengerAdapter {
             val bestText = pickBestContent(rawText, rawDesc, className)
             if (bestText.isBlank() || isSystemNoise(bestText)) return@traverseTree
 
-            // Top action bar region holds contact title and status/member subtitle
-            if (bounds.bottom <= topHeaderCutoff + 140 && bounds.top >= 0) {
-                headerCandidates.add(bounds to bestText)
-            } else if (bounds.top >= topHeaderCutoff && bounds.bottom <= composerBounds.top + 8) {
-                // Main chat list region
-                if (bestText.length >= 2 && bounds.height() < (composerBounds.top * 0.65f)) {
-                    messageCandidates.add(
-                        IndexedNode(
-                            text = cleanTelegramAccessibilityText(bestText),
-                            rawDesc = rawDesc,
-                            bounds = bounds,
-                            isOutHint = detectOutgoingHint(rawDesc, rawText)
-                        )
+            val inToolbarStrip = bounds.top >= strictHeaderTop &&
+                bounds.bottom <= strictHeaderBottom &&
+                bounds.centerY() <= strictHeaderBottom &&
+                (messageListTop == null || bounds.bottom <= messageListTop + 10)
+
+            if (inToolbarStrip) {
+                headerCandidates.add(
+                    HeaderCandidate(
+                        bounds = bounds,
+                        text = bestText,
+                        viewId = node.viewIdResourceName.orEmpty().lowercase(),
+                        isInsideBackRow = backButtonBounds != null &&
+                            bounds.centerY() in (backButtonBounds.top - 16)..(backButtonBounds.bottom + 16)
                     )
+                )
+            } else if (bounds.top >= strictHeaderBottom && bounds.bottom <= composerBounds.top + 8) {
+                // Main chat region only
+                if (bestText.length >= 2 && bounds.height() < (composerBounds.top * 0.65f)) {
+                    val cleaned = cleanTelegramAccessibilityText(bestText)
+                    if (cleaned.isNotBlank() && !isSystemNoise(cleaned) && !isPureTimestamp(cleaned)) {
+                        messageCandidates.add(
+                            IndexedNode(
+                                text = cleaned,
+                                rawDesc = rawDesc,
+                                bounds = bounds,
+                                isOutHint = detectOutgoingHint(rawDesc, rawText)
+                            )
+                        )
+                    }
                 }
             }
         }
 
-        val (contactName, subtitle, isGroup) = extractContactHeader(headerCandidates, screenWidthPx)
-        if (contactName.isBlank()) return null
+        val headerInfo = extractContactHeader(
+            candidates = headerCandidates,
+            screenWidthPx = screenWidthPx,
+            hasBackAnchor = backButtonBounds != null
+        )
 
         val normalizedMessages = messageCandidates
             .sortedBy { it.bounds.top }
             .distinctBy { "${it.bounds.top / 24}:${it.text.take(48)}" }
-            .mapNotNull { item ->
-                val text = item.text.trim()
-                if (text.isBlank() || isSystemNoise(text) || isPureTimestamp(text)) return@mapNotNull null
-
+            .map { item ->
                 val isOutgoing = item.isOutHint ?: inferOutgoingFromBounds(item.bounds, screenWidthPx)
-                val senderName = if (isGroup && !isOutgoing) extractGroupSenderPrefix(text) else null
+                val senderName = if (headerInfo.isGroup && !isOutgoing) extractGroupSenderPrefix(item.text) else null
                 ChatMessage(
-                    text = text,
+                    text = item.text,
                     isOutgoing = isOutgoing,
                     senderName = senderName
                 )
             }
             .takeLast(maxMessages.coerceIn(4, 30))
 
-        if (normalizedMessages.isEmpty()) return null
+        val composerDraft = extractComposerText(composer)
 
-        val signature = buildSignature(contactName, normalizedMessages)
+        // If neither messages nor draft are readable, skip noisy empty states
+        if (normalizedMessages.isEmpty() && composerDraft.isBlank()) return null
+
+        val safeContactName = if (headerInfo.isVerified) headerInfo.name else "گفتگوی فعال تلگرام"
+        val signature = buildSignature(safeContactName, normalizedMessages)
+
         return ConversationSnapshot(
             messengerId = messengerId,
             packageName = packageName,
-            contactName = contactName,
-            contactSubtitle = subtitle,
-            isGroupChat = isGroup,
+            contactName = safeContactName,
+            contactSubtitle = headerInfo.subtitle,
+            isGroupChat = headerInfo.isGroup,
+            isHeaderVerified = headerInfo.isVerified,
+            composerDraft = composerDraft,
             messages = normalizedMessages,
             signature = signature
         )
@@ -120,7 +166,7 @@ class TelegramAdapter : MessengerAdapter {
             val bounds = Rect().also { node.getBoundsInScreen(it) }
 
             // Avoid search bars positioned at the very top of the screen
-            if (bounds.top < 260 && (hint.contains("search") || hint.contains("جستجو") || viewId.contains("search"))) {
+            if (bounds.top < 320 && (hint.contains("search") || hint.contains("جستجو") || viewId.contains("search"))) {
                 return@traverseTree
             }
 
@@ -130,6 +176,11 @@ class TelegramAdapter : MessengerAdapter {
             candidates.add(score to node)
         }
         return candidates.maxByOrNull { it.first }?.second
+    }
+
+    override fun readComposerDraft(rootNode: AccessibilityNodeInfo): String {
+        val composer = findComposerNode(rootNode) ?: return ""
+        return extractComposerText(composer)
     }
 
     override fun insertDraftOnly(rootNode: AccessibilityNodeInfo, draftText: String): Boolean {
@@ -145,6 +196,67 @@ class TelegramAdapter : MessengerAdapter {
             )
         }
         return composer.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun extractComposerText(composer: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && composer.isShowingHintText) {
+            return ""
+        }
+        val text = composer.text?.toString()?.trim().orEmpty()
+        val hint = composer.hintText?.toString()?.trim().orEmpty()
+        if (text.isBlank()) return ""
+        if (hint.isNotBlank() && text.equals(hint, ignoreCase = true)) return ""
+        if (text.equals("message", ignoreCase = true) || text == "پیام") return ""
+        return text
+    }
+
+    private fun findHeaderBackButtonBounds(
+        rootNode: AccessibilityNodeInfo,
+        statusBarFloor: Int,
+        toolbarMaxBottom: Int
+    ): Rect? {
+        var found: Rect? = null
+        traverseTree(rootNode, depth = 0) { node ->
+            if (found != null || !node.isVisibleToUser) return@traverseTree
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            if (bounds.isEmpty || bounds.top < statusBarFloor - 12 || bounds.bottom > toolbarMaxBottom) {
+                return@traverseTree
+            }
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val viewId = node.viewIdResourceName.orEmpty().lowercase()
+            if (desc == "go back" || desc == "back" || desc == "بازگشت" ||
+                desc == "navigate up" || viewId.contains("back")
+            ) {
+                found = bounds
+            }
+        }
+        return found
+    }
+
+    private fun findMessageListTop(
+        rootNode: AccessibilityNodeInfo,
+        statusBarFloor: Int,
+        composerTop: Int
+    ): Int? {
+        var bestTop: Int? = null
+        traverseTree(rootNode, depth = 0) { node ->
+            if (!node.isVisibleToUser) return@traverseTree
+            val cls = node.className?.toString().orEmpty()
+            if (!cls.contains("RecyclerView", ignoreCase = true) &&
+                !cls.contains("ListView", ignoreCase = true)
+            ) return@traverseTree
+
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            if (bounds.height() > (composerTop - statusBarFloor) * 0.45f &&
+                bounds.top >= statusBarFloor &&
+                bounds.bottom >= composerTop - 120
+            ) {
+                if (bestTop == null || bounds.top < bestTop!!) {
+                    bestTop = bounds.top
+                }
+            }
+        }
+        return bestTop
     }
 
     private fun traverseTree(
@@ -178,10 +290,12 @@ class TelegramAdapter : MessengerAdapter {
             "send", "ارسال", "بازگشت", "گزینه‌های بیشتر", "جستجو", "search",
             "call", "video call", "تماس", "تماس تصویری", "mute", "unmute",
             "profile", "attach", "پیوست", "میکروفون", "صدا", "دوربین",
-            "emoji, stickers and gifs"
+            "emoji, stickers and gifs", "navigate up", "close", "بستن",
+            "profile photo", "عکس پروفایل", "avatar", "pin", "pinned message",
+            "پیام سنجاق شده", "پیام سنجاق‌شده", "unpin", "cancel", "انصراف"
         )
         if (lower in exactControls) return true
-        if (className.contains("ImageButton") && desc.length < 28) return true
+        if (className.contains("ImageButton") && desc.length < 36) return true
         return false
     }
 
@@ -195,9 +309,46 @@ class TelegramAdapter : MessengerAdapter {
             "recording voice...", "در حال ضبط صدا...",
             "connecting...", "updating...", "در حال اتصال...", "در حال به‌روزرسانی...",
             "waiting for network...", "go back", "بازگشت", "more options",
-            "send", "ارسال", "attach", "پیوست", "search", "جستجو"
+            "send", "ارسال", "attach", "پیوست", "search", "جستجو",
+            "reply", "پاسخ", "forward", "بازارسال", "edit", "ویرایش",
+            "copied", "کپی شد", "telegram", "تلگرام", "new message",
+            "scroll to bottom", "رفتن به پایین", "mute", "unmute", "بی‌صدا"
         )
-        return lower in noise || lower.startsWith("scroll to bottom") || lower.startsWith("رفتن به پایین")
+        return lower in noise ||
+            lower.startsWith("scroll to bottom") ||
+            lower.startsWith("رفتن به پایین") ||
+            lower.startsWith("pinned message") ||
+            lower.startsWith("پیام سنجاق")
+    }
+
+    private fun isSubtitleOrStatusText(text: String): Boolean {
+        val l = text.trim().lowercase()
+        return l.contains("last seen") ||
+            l.contains("آخرین بازدید") ||
+            l == "online" || l == "آنلاین" ||
+            l.contains("typing") || l.contains("در حال تایپ") ||
+            l.contains("member") || l.contains("عضو") ||
+            l.contains("subscriber") || l.contains("مشترک") ||
+            l == "bot" || l == "ربات" ||
+            l.contains("recording") || l.contains("در حال ضبط") ||
+            l.contains("connecting") || l.contains("در حال اتصال") ||
+            l.contains("updating") || l.contains("در حال به‌روزرسانی")
+    }
+
+    private fun isValidContactName(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.length !in 2..42) return false
+        if (trimmed.contains('\n') || trimmed.contains('\r')) return false
+        if (isControlDescription(trimmed, "") || isSystemNoise(trimmed) || isSubtitleOrStatusText(trimmed)) {
+            return false
+        }
+        if (isPureTimestamp(trimmed)) return false
+        if (trimmed.contains("http://", ignoreCase = true) || trimmed.contains("https://", ignoreCase = true)) {
+            return false
+        }
+        if (trimmed.endsWith("%") || PURE_NUMBER_OR_SYMBOLS_REGEX.matches(trimmed)) return false
+        // Must contain at least one Persian/Arabic/Latin letter
+        return trimmed.any { it.isLetter() }
     }
 
     private fun isPureTimestamp(text: String): Boolean {
@@ -226,7 +377,6 @@ class TelegramAdapter : MessengerAdapter {
         val center = bounds.exactCenterX()
         val rightGap = (screenWidthPx - bounds.right).coerceAtLeast(0)
         val leftGap = bounds.left.coerceAtLeast(0)
-        // Outgoing messages in Telegram align to the right edge regardless of device locale
         return center > screenWidthPx * 0.56f && rightGap < leftGap
     }
 
@@ -247,32 +397,60 @@ class TelegramAdapter : MessengerAdapter {
     }
 
     private fun extractContactHeader(
-        candidates: List<Pair<Rect, String>>,
-        screenWidthPx: Int
-    ): Triple<String, String?, Boolean> {
-        val filtered = candidates
-            .filter { (bounds, text) ->
-                !isControlDescription(text, "") &&
-                    !isSystemNoise(text) &&
-                    text.length in 2..60 &&
-                    bounds.width() > 36 &&
-                    (screenWidthPx <= 0 || bounds.centerX() in (screenWidthPx * 0.1f).toInt()..(screenWidthPx * 0.9f).toInt())
-            }
-            .sortedBy { it.first.top }
-
-        if (filtered.isEmpty()) return Triple("", null, false)
-
-        val primary = filtered.first().second
-        val secondary = filtered.drop(1)
-            .firstOrNull { it.second != primary }
-            ?.second
-
-        val isGroup = secondary?.let {
+        candidates: List<HeaderCandidate>,
+        screenWidthPx: Int,
+        hasBackAnchor: Boolean
+    ): HeaderInfo {
+        val validForSubtitle = candidates.firstOrNull { isSubtitleOrStatusText(it.text) }?.text
+        val isGroup = validForSubtitle?.let {
             val l = it.lowercase()
             l.contains("member") || l.contains("subscriber") || l.contains("عضو") || l.contains("مشترک")
         } ?: false
 
-        return Triple(primary, secondary, isGroup)
+        // Score candidates strictly preferring explicit title IDs & nodes aligned with Back button
+        val scored = candidates
+            .filter { cand ->
+                isValidContactName(cand.text) &&
+                    cand.bounds.width() > 36 &&
+                    (screenWidthPx <= 0 || cand.bounds.centerX() in (screenWidthPx * 0.08f).toInt()..(screenWidthPx * 0.88f).toInt())
+            }
+            .sortedByDescending { cand ->
+                var score = 0
+                if (cand.viewId.contains("title") || cand.viewId.contains("name")) score += 100
+                if (cand.isInsideBackRow) score += 60
+                if (validForSubtitle != null) score += 20
+                // Prefer the upper line (contact name sits above "last seen")
+                score -= (cand.bounds.top / 10)
+                score
+            }
+
+        val best = scored.firstOrNull()
+            ?: return HeaderInfo(name = "", subtitle = validForSubtitle, isGroup = isGroup, isVerified = false)
+
+        // Require either a Back-button anchor, a real subtitle ("online"/"last seen"/"members"),
+        // or an explicit title viewId to avoid ever treating random top text as a contact!
+        val verified = hasBackAnchor ||
+            validForSubtitle != null ||
+            best.viewId.contains("title") ||
+            best.isInsideBackRow
+
+        // Clean trailing status text if Telegram concatenated "Ali, last seen recently" in one node
+        val cleanedName = best.text
+            .split(',', '،', '\n')
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
+
+        return if (verified && isValidContactName(cleanedName)) {
+            HeaderInfo(
+                name = cleanedName,
+                subtitle = validForSubtitle,
+                isGroup = isGroup,
+                isVerified = true
+            )
+        } else {
+            HeaderInfo(name = "", subtitle = validForSubtitle, isGroup = isGroup, isVerified = false)
+        }
     }
 
     private fun buildSignature(contactName: String, messages: List<ChatMessage>): String {
@@ -291,6 +469,20 @@ class TelegramAdapter : MessengerAdapter {
         return hash.take(8).joinToString("") { "%02x".format(it) }
     }
 
+    private data class HeaderCandidate(
+        val bounds: Rect,
+        val text: String,
+        val viewId: String,
+        val isInsideBackRow: Boolean
+    )
+
+    private data class HeaderInfo(
+        val name: String,
+        val subtitle: String?,
+        val isGroup: Boolean,
+        val isVerified: Boolean
+    )
+
     private data class IndexedNode(
         val text: String,
         val rawDesc: String,
@@ -301,5 +493,6 @@ class TelegramAdapter : MessengerAdapter {
     companion object {
         private const val MAX_TREE_DEPTH = 28
         private val PURE_TIME_REGEX = Regex("^\\d{1,2}:\\d{2}(\\s*(AM|PM|ق\\.ظ|ب\\.ظ))?$", RegexOption.IGNORE_CASE)
+        private val PURE_NUMBER_OR_SYMBOLS_REGEX = Regex("^[\\d\\s:./,،%+\\-–—_@#()\\[\\]]+$")
     }
 }
