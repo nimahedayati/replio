@@ -1,0 +1,234 @@
+package com.example.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.ui.screens.ContactsScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.PersonaScreen
+import com.example.ui.screens.SandboxDialog
+import com.example.ui.screens.SettingsScreen
+import kotlinx.coroutines.launch
+
+private enum class NegarTab(
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+) {
+    HOME(R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
+    PERSONA(R.string.nav_persona, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_persona"),
+    CONTACTS(R.string.nav_contacts, Icons.Rounded.Groups, Icons.Outlined.Groups, "nav_contacts"),
+    SETTINGS(R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
+}
+
+@Composable
+fun NegarApp(viewModel: MainViewModel) {
+    var currentTab by rememberSaveable { mutableStateOf(NegarTab.HOME) }
+    var showSandbox by remember { mutableStateOf(false) }
+
+    val config by viewModel.config.collectAsStateWithLifecycle()
+    val persona by viewModel.persona.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val recentDrafts by viewModel.recentDrafts.collectAsStateWithLifecycle()
+    val permissions by viewModel.permissions.collectAsStateWithLifecycle()
+    val isAssistantActive by viewModel.isAssistantActive.collectAsStateWithLifecycle()
+    val isOverlayRunning by viewModel.isOverlayRunning.collectAsStateWithLifecycle()
+    val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
+    val activeSnapshot by viewModel.activeSnapshot.collectAsStateWithLifecycle()
+    val eventsCount by viewModel.eventsCount.collectAsStateWithLifecycle()
+    val isTestingConnection by viewModel.isTestingConnection.collectAsStateWithLifecycle()
+    val connectionTestResult by viewModel.connectionTestResult.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val sandboxState by viewModel.sandboxState.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    // Re-check permissions whenever user returns from system settings screens
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(snackbarMessage) {
+        snackbarMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.consumeSnackbar()
+        }
+    }
+
+    // Back from secondary tabs returns to HOME
+    BackHandler(enabled = currentTab != NegarTab.HOME) {
+        currentTab = NegarTab.HOME
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 700.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            bottomBar = {
+                if (!useNavRail) {
+                    NavigationBar(
+                        windowInsets = WindowInsets.navigationBars,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        NegarTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useNavRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                    ) {
+                        NegarTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f)) {
+                    when (currentTab) {
+                        NegarTab.HOME -> DashboardScreen(
+                            config = config,
+                            permissions = permissions,
+                            isAssistantActive = isAssistantActive,
+                            isOverlayRunning = isOverlayRunning,
+                            isAccessibilityConnected = isAccessibilityConnected,
+                            activeSnapshot = activeSnapshot,
+                            eventsCount = eventsCount,
+                            recentDrafts = recentDrafts,
+                            telegramPackages = viewModel.messengerRegistry.allSupportedPackages(),
+                            onToggleActive = viewModel::toggleAssistantActive,
+                            onRefreshPermissions = viewModel::refreshPermissions,
+                            onOpenSettings = { currentTab = NegarTab.SETTINGS },
+                            onOpenSandbox = { showSandbox = true },
+                            onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                        )
+
+                        NegarTab.PERSONA -> PersonaScreen(
+                            persona = persona,
+                            onSave = viewModel::savePersona
+                        )
+
+                        NegarTab.CONTACTS -> ContactsScreen(
+                            contacts = contacts,
+                            onSaveContact = viewModel::saveContact,
+                            onToggleEnabled = viewModel::toggleContactEnabled,
+                            onDeleteContact = viewModel::deleteContact
+                        )
+
+                        NegarTab.SETTINGS -> SettingsScreen(
+                            config = config,
+                            isTestingConnection = isTestingConnection,
+                            connectionTestResult = connectionTestResult,
+                            onSaveApiSettings = viewModel::saveApiSettings,
+                            onClearApiKey = viewModel::clearApiKey,
+                            onTestConnection = viewModel::testConnection,
+                            onUpdateConfig = viewModel::updateConfig,
+                            onClearAllMemories = viewModel::clearAllMemories
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSandbox) {
+        SandboxDialog(
+            state = sandboxState,
+            onUpdateInput = viewModel::updateSandboxInput,
+            onGenerate = viewModel::runSandboxGeneration,
+            onDismiss = { showSandbox = false },
+            onCopied = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+        )
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Replio",
+  "description": "دستیار هوش مصنوعی شناور برای پاسخ‌گویی هوشمند در تلگرام با حفظ سبک نوشتاری شما",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

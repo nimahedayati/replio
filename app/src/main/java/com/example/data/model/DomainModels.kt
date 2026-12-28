@@ -1,0 +1,183 @@
+package com.example.data.model
+
+/**
+ * Represents a single chat message extracted from a messenger screen.
+ */
+data class ChatMessage(
+    val text: String,
+    val isOutgoing: Boolean,
+    val senderName: String? = null,
+    val timestampHint: String? = null
+)
+
+/**
+ * Represents a normalized conversation snapshot produced by any MessengerAdapter.
+ */
+data class ConversationSnapshot(
+    val messengerId: String,
+    val packageName: String,
+    val contactName: String,
+    val contactSubtitle: String? = null,
+    val isGroupChat: Boolean = false,
+    val messages: List<ChatMessage> = emptyList(),
+    val capturedAtMillis: Long = System.currentTimeMillis(),
+    val signature: String = ""
+) {
+    val latestIncomingMessage: ChatMessage?
+        get() = messages.lastOrNull { !it.isOutgoing }
+
+    val contactKey: String
+        get() = "${messengerId}:${contactName.trim().lowercase()}"
+}
+
+enum class ReplyTone(val id: String, val labelFa: String, val promptHint: String) {
+    FRIENDLY("friendly", "صمیمی", "گرم، دوستانه و صمیمی با لحن روزمره و طبیعی فارسی"),
+    RESPECTFUL("respectful", "محترمانه", "مؤدبانه، بااحترام و روان (استفاده از ضمیر شما)"),
+    PROFESSIONAL("professional", "حرفه‌ای", "کوتاه، دقیق، حرفه‌ای و مناسب محیط کاری"),
+    CASUAL("casual", "راحت و کوتاه", "خیلی طبیعی، کوتاه، محاوره‌ای و بی‌تکلف"),
+    WITTY("witty", "شوخ‌طبع", "دوستانه با چاشنی طنز ظریف و بدون زیاده‌روی"),
+    FORMAL("formal", "رسمی", "کاملاً رسمی، کتابی و دقیق")
+    ;
+
+    companion object {
+        fun fromId(id: String): ReplyTone = entries.firstOrNull { it.id == id } ?: FRIENDLY
+    }
+}
+
+enum class ReplyLength(val id: String, val labelFa: String, val promptHint: String) {
+    SHORT("short", "کوتاه", "حداکثر ۱ تا ۲ جمله کوتاه و مستقیم"),
+    MEDIUM("medium", "متعادل", "۲ تا ۴ جمله طبیعی و کافی"),
+    DETAILED("detailed", "کامل", "پاسخ کامل و توضیحی در چند جمله منظم")
+    ;
+
+    companion object {
+        fun fromId(id: String): ReplyLength = entries.firstOrNull { it.id == id } ?: SHORT
+    }
+}
+
+enum class LanguagePreference(val id: String, val labelFa: String, val promptHint: String) {
+    AUTO("auto", "مطابق زبان مخاطب", "پاسخ را دقیقاً به همان زبانی بنویس که آخرین پیام مخاطب به آن است (فارسی محاوره/کتابی یا انگلیسی یا فینگلیش)"),
+    PERSIAN("fa", "همیشه فارسی", "پاسخ را به زبان فارسی طبیعی بنویس"),
+    ENGLISH("en", "همیشه انگلیسی", "Write the reply in natural English")
+    ;
+
+    companion object {
+        fun fromId(id: String): LanguagePreference = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+enum class ContactRelation(val id: String, val labelFa: String) {
+    FRIEND("friend", "دوست"),
+    FAMILY("family", "خانواده"),
+    COLLEAGUE("colleague", "همکار"),
+    MANAGER("manager", "مدیر"),
+    CLIENT("client", "مشتری"),
+    ACQUAINTANCE("acquaintance", "آشنا")
+    ;
+
+    companion object {
+        fun fromId(id: String): ContactRelation = entries.firstOrNull { it.id == id } ?: ACQUAINTANCE
+    }
+}
+
+data class ApiProviderPreset(
+    val id: String,
+    val title: String,
+    val baseUrl: String,
+    val defaultModel: String,
+    val suggestedModels: List<String>,
+    val requiresApiKey: Boolean = true,
+    val isLocalDefault: Boolean = false
+)
+
+object ApiPresets {
+    val all = listOf(
+        ApiProviderPreset(
+            id = "openai",
+            title = "OpenAI",
+            baseUrl = "https://api.openai.com/v1",
+            defaultModel = "gpt-4o-mini",
+            suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini")
+        ),
+        ApiProviderPreset(
+            id = "openrouter",
+            title = "OpenRouter",
+            baseUrl = "https://openrouter.ai/api/v1",
+            defaultModel = "google/gemini-2.0-flash-001",
+            suggestedModels = listOf(
+                "google/gemini-2.0-flash-001",
+                "openai/gpt-4o-mini",
+                "anthropic/claude-3.5-haiku"
+            )
+        ),
+        ApiProviderPreset(
+            id = "groq",
+            title = "Groq",
+            baseUrl = "https://api.groq.com/openai/v1",
+            defaultModel = "llama-3.3-70b-versatile",
+            suggestedModels = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+        ),
+        ApiProviderPreset(
+            id = "together",
+            title = "Together / DeepSeek",
+            baseUrl = "https://api.deepseek.com/v1",
+            defaultModel = "deepseek-chat",
+            suggestedModels = listOf("deepseek-chat", "deepseek-reasoner")
+        ),
+        ApiProviderPreset(
+            id = "ollama",
+            title = "Ollama / سرور سفارشی",
+            baseUrl = "http://192.168.1.100:11434/v1",
+            defaultModel = "qwen2.5:7b",
+            suggestedModels = listOf("qwen2.5:7b", "llama3.2", "gemma3:4b"),
+            requiresApiKey = false,
+            isLocalDefault = true
+        )
+    )
+}
+
+data class QuickRefineOption(
+    val id: String,
+    val labelFa: String,
+    val instruction: String
+)
+
+object QuickRefinements {
+    val all = listOf(
+        QuickRefineOption("shorter", "کوتاه‌تر", "پاسخ را خیلی کوتاه‌تر و خلاصه‌تر کن بدون اینکه معنا از بین برود."),
+        QuickRefineOption("friendlier", "صمیمی‌تر", "لحن پاسخ را صمیمی‌تر، گرم‌تر و خودمانی‌تر کن."),
+        QuickRefineOption("formal", "رسمی‌تر", "لحن پاسخ را محترمانه‌تر و رسمی‌تر کن (با ضمیر شما)."),
+        QuickRefineOption("polite_no", "رد محترمانه", "پاسخ را طوری بازنویسی کن که با کمال ادب و احترام مخالفت یا عذرخواهی کند."),
+        QuickRefineOption("enthusiastic", "پرانرژی‌تر", "لحن پاسخ را مشتاق‌تر و مثبت‌تر کن."),
+        QuickRefineOption("simpler", "ساده‌تر", "جمله‌بندی را ساده‌تر، شفاف‌تر و روزمره‌تر کن.")
+    )
+}
+
+data class AssistantConfig(
+    val baseUrl: String = "https://api.openai.com/v1",
+    val apiKey: String = "",
+    val model: String = "gpt-4o-mini",
+    val allowHttpLocal: Boolean = false,
+    val debounceMs: Long = 1400L,
+    val contextWindowSize: Int = 12,
+    val autoGenerateOnNewMessage: Boolean = false,
+    val excludedKeywords: String = "رمز,کد تایید,OTP,password,تراکنش,کارت بانکی",
+    val darkThemeEnabled: Boolean = true
+) {
+    val hasApiKey: Boolean get() = apiKey.isNotBlank()
+    val isLocalEndpoint: Boolean
+        get() = baseUrl.startsWith("http://", ignoreCase = true)
+    val isReadyForRequests: Boolean
+        get() = baseUrl.isNotBlank() && model.isNotBlank() && (hasApiKey || allowHttpLocal)
+}
+
+sealed class GenerationResult {
+    data class Success(val text: String, val modelUsed: String) : GenerationResult()
+    data class Error(val messageFa: String) : GenerationResult()
+}
+
+data class ConnectionTestResult(
+    val success: Boolean,
+    val messageFa: String,
+    val latencyMs: Long = 0L
+)
