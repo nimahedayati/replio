@@ -7,7 +7,9 @@ data class ChatMessage(
     val text: String,
     val isOutgoing: Boolean,
     val senderName: String? = null,
-    val timestampHint: String? = null
+    val timestampHint: String? = null,
+    val dateLabel: String? = null,
+    val messageTimestampMillis: Long = 0L
 )
 
 /**
@@ -21,6 +23,7 @@ data class ConversationSnapshot(
     val contactName: String,
     val contactSubtitle: String? = null,
     val isGroupChat: Boolean = false,
+    val isChannel: Boolean = false,
     val isHeaderVerified: Boolean = false,
     val composerDraft: String = "",
     val messages: List<ChatMessage> = emptyList(),

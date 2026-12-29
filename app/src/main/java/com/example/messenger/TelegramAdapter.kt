@@ -11,9 +11,13 @@ import java.security.MessageDigest
 /**
  * Phase 1 adapter for official Telegram and popular Telegram forks (Plus, Nekogram, Telegram X).
  *
- * Uses strict toolbar-anchored contact header detection (via the Back button & message list bounds)
- * to prevent status bar clocks, pinned banners, channel posts, or scrolled bubbles from ever being
- * misidentified as contact names. Never locates or clicks send buttons.
+ * Key guarantees:
+ * 1) Strict toolbar-anchored contact header detection (never treats status bar/pinned banners/scroll rows as contacts).
+ * 2) Strict channel exclusion (`isChannel = true`) for read-only and broadcast/admin channels so floating buttons
+ *    appear ONLY inside real private or group chats.
+ * 3) Direct `RecyclerView` row-by-row message parsing to eliminate nested duplicate text captures,
+ *    parse date separators + clock times accurately, and detect incoming/outgoing reliably.
+ * 4) Zero auto-send capability — never locates or clicks send buttons.
  */
 class TelegramAdapter : MessengerAdapter {
 
@@ -38,19 +42,23 @@ class TelegramAdapter : MessengerAdapter {
         val rootPkg = rootNode.packageName?.toString().orEmpty()
         if (rootPkg.isNotBlank() && !supportsPackage(rootPkg)) return null
 
-        val composer = findComposerNode(rootNode) ?: return null
-        val composerBounds = Rect().also { composer.getBoundsInScreen(it) }
-        val effectiveHeight = if (screenHeightPx > 0) screenHeightPx else (composerBounds.bottom + 120).coerceAtLeast(1200)
-
-        // Status bar top region (never parse clocks, battery %, notification icons as chat title)
+        val effectiveHeight = if (screenHeightPx > 0) screenHeightPx else 2200
+        val effectiveWidth = if (screenWidthPx > 0) screenWidthPx else 1080
         val statusBarFloor = (effectiveHeight * 0.025f).toInt().coerceIn(36, 130)
-        // Strict ceiling for the single ActionBar/Toolbar strip
         val toolbarMaxBottom = (effectiveHeight * 0.145f).toInt().coerceIn(190, 380)
 
-        val backButtonBounds = findHeaderBackButtonBounds(rootNode, statusBarFloor, toolbarMaxBottom)
-        val messageListTop = findMessageListTop(rootNode, statusBarFloor, composerBounds.top)
+        val composer = findComposerNode(rootNode)
+        val composerBounds = composer?.let { Rect().also { r -> it.getBoundsInScreen(r) } }
 
-        // Header bottom is strictly bounded above the message list (or aligned to the Back button row)
+        // If there is NO message composer, check if this is a read-only channel or chat list/settings -> hide overlay
+        if (composer == null || composerBounds == null) {
+            return null
+        }
+
+        val backButtonBounds = findHeaderBackButtonBounds(rootNode, statusBarFloor, toolbarMaxBottom)
+        val messageListNode = findMessageListNode(rootNode, statusBarFloor, composerBounds.top)
+        val messageListTop = messageListNode?.let { Rect().also { r -> it.getBoundsInScreen(r) }.top }
+
         val strictHeaderBottom = when {
             backButtonBounds != null -> (backButtonBounds.bottom + 24).coerceAtMost(toolbarMaxBottom)
             messageListTop != null -> messageListTop.coerceAtMost(toolbarMaxBottom)
@@ -59,87 +67,81 @@ class TelegramAdapter : MessengerAdapter {
         val strictHeaderTop = (backButtonBounds?.top?.minus(24) ?: statusBarFloor)
             .coerceAtLeast(statusBarFloor - 8)
 
+        // 1) Extract header candidates strictly inside the ActionBar/Toolbar strip
         val headerCandidates = mutableListOf<HeaderCandidate>()
-        val messageCandidates = mutableListOf<IndexedNode>()
-
         traverseTree(rootNode, depth = 0) { node ->
-            val nodePkg = node.packageName?.toString().orEmpty()
-            if (nodePkg.isNotBlank() && !supportsPackage(nodePkg)) return@traverseTree
-
+            if (!node.isVisibleToUser) return@traverseTree
             val bounds = Rect().also { node.getBoundsInScreen(it) }
             if (bounds.isEmpty || bounds.width() < 20 || bounds.height() < 16) return@traverseTree
-            if (!node.isVisibleToUser) return@traverseTree
+            if (bounds.top < strictHeaderTop || bounds.bottom > strictHeaderBottom) return@traverseTree
+            if (messageListTop != null && bounds.bottom > messageListTop + 10) return@traverseTree
 
             val className = node.className?.toString().orEmpty()
-            if (node.isEditable || className.contains("EditText", ignoreCase = true)) {
-                return@traverseTree
-            }
+            if (node.isEditable || className.contains("EditText", ignoreCase = true)) return@traverseTree
 
             val rawText = node.text?.toString()?.trim().orEmpty()
             val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
             val bestText = pickBestContent(rawText, rawDesc, className)
             if (bestText.isBlank() || isSystemNoise(bestText)) return@traverseTree
 
-            val inToolbarStrip = bounds.top >= strictHeaderTop &&
-                bounds.bottom <= strictHeaderBottom &&
-                bounds.centerY() <= strictHeaderBottom &&
-                (messageListTop == null || bounds.bottom <= messageListTop + 10)
-
-            if (inToolbarStrip) {
-                headerCandidates.add(
-                    HeaderCandidate(
-                        bounds = bounds,
-                        text = bestText,
-                        viewId = node.viewIdResourceName.orEmpty().lowercase(),
-                        isInsideBackRow = backButtonBounds != null &&
-                            bounds.centerY() in (backButtonBounds.top - 16)..(backButtonBounds.bottom + 16)
-                    )
+            headerCandidates.add(
+                HeaderCandidate(
+                    bounds = bounds,
+                    text = bestText,
+                    viewId = node.viewIdResourceName.orEmpty().lowercase(),
+                    isInsideBackRow = backButtonBounds != null &&
+                        bounds.centerY() in (backButtonBounds.top - 18)..(backButtonBounds.bottom + 18)
                 )
-            } else if (bounds.top >= strictHeaderBottom && bounds.bottom <= composerBounds.top + 8) {
-                // Main chat region only
-                if (bestText.length >= 2 && bounds.height() < (composerBounds.top * 0.65f)) {
-                    val cleaned = cleanTelegramAccessibilityText(bestText)
-                    if (cleaned.isNotBlank() && !isSystemNoise(cleaned) && !isPureTimestamp(cleaned)) {
-                        messageCandidates.add(
-                            IndexedNode(
-                                text = cleaned,
-                                rawDesc = rawDesc,
-                                bounds = bounds,
-                                isOutHint = detectOutgoingHint(rawDesc, rawText)
-                            )
-                        )
-                    }
-                }
-            }
+            )
         }
 
         val headerInfo = extractContactHeader(
             candidates = headerCandidates,
-            screenWidthPx = screenWidthPx,
+            screenWidthPx = effectiveWidth,
             hasBackAnchor = backButtonBounds != null
         )
 
-        val normalizedMessages = messageCandidates
-            .sortedBy { it.bounds.top }
-            .distinctBy { "${it.bounds.top / 24}:${it.text.take(48)}" }
-            .map { item ->
-                val isOutgoing = item.isOutHint ?: inferOutgoingFromBounds(item.bounds, screenWidthPx)
-                val senderName = if (headerInfo.isGroup && !isOutgoing) extractGroupSenderPrefix(item.text) else null
-                ChatMessage(
-                    text = item.text,
-                    isOutgoing = isOutgoing,
-                    senderName = senderName
-                )
-            }
-            .takeLast(maxMessages.coerceIn(4, 30))
+        // 2) Parse messages cleanly row-by-row from RecyclerView (no nested duplicate grabs!)
+        val extractionResult = if (messageListNode != null) {
+            extractRowsFromMessageList(
+                listNode = messageListNode,
+                headerBottom = strictHeaderBottom,
+                composerTop = composerBounds.top,
+                screenWidthPx = effectiveWidth,
+                isGroupChat = headerInfo.isGroup
+            )
+        } else {
+            extractFallbackMessages(
+                rootNode = rootNode,
+                headerBottom = strictHeaderBottom,
+                composerTop = composerBounds.top,
+                screenWidthPx = effectiveWidth,
+                isGroupChat = headerInfo.isGroup
+            )
+        }
+
+        // 3) Strict Channel Detection: exclude both read-only & admin/broadcast channels
+        val composerHint = composer.hintText?.toString().orEmpty().lowercase()
+        val hasBroadcastHint = composerHint.contains("broadcast") ||
+            composerHint.contains("پخش") ||
+            composerHint.contains("کانال") ||
+            composerHint.contains("channel")
+        val hasBottomChannelButton = detectBottomChannelControls(rootNode, composerBounds.top, effectiveHeight)
+        val isChannel = headerInfo.isChannel ||
+            hasBroadcastHint ||
+            hasBottomChannelButton ||
+            (extractionResult.viewCountHits >= 2 && extractionResult.viewCountHits * 2 >= extractionResult.messages.size.coerceAtLeast(1))
 
         val composerDraft = extractComposerText(composer)
+        val finalMessages = extractionResult.messages.takeLast(maxMessages.coerceIn(6, 40))
 
-        // If neither messages nor draft are readable, skip noisy empty states
-        if (normalizedMessages.isEmpty() && composerDraft.isBlank()) return null
+        // Require verified chat header (unless inside a channel where we explicitly return isChannel=true)
+        if (!isChannel && !headerInfo.isVerified) {
+            return null
+        }
 
         val safeContactName = if (headerInfo.isVerified) headerInfo.name else "گفتگوی فعال تلگرام"
-        val signature = buildSignature(safeContactName, normalizedMessages)
+        val signature = buildSignature(safeContactName, finalMessages, isChannel)
 
         return ConversationSnapshot(
             messengerId = messengerId,
@@ -147,11 +149,309 @@ class TelegramAdapter : MessengerAdapter {
             contactName = safeContactName,
             contactSubtitle = headerInfo.subtitle,
             isGroupChat = headerInfo.isGroup,
+            isChannel = isChannel,
             isHeaderVerified = headerInfo.isVerified,
             composerDraft = composerDraft,
-            messages = normalizedMessages,
+            messages = finalMessages,
             signature = signature
         )
+    }
+
+    private data class MessageExtractionResult(
+        val messages: List<ChatMessage>,
+        val viewCountHits: Int
+    )
+
+    private fun extractRowsFromMessageList(
+        listNode: AccessibilityNodeInfo,
+        headerBottom: Int,
+        composerTop: Int,
+        screenWidthPx: Int,
+        isGroupChat: Boolean
+    ): MessageExtractionResult {
+        data class RawRow(val top: Int, val node: AccessibilityNodeInfo)
+
+        val rows = mutableListOf<RawRow>()
+        val childCount = listNode.childCount
+        for (i in 0 until childCount) {
+            val child = listNode.getChild(i) ?: continue
+            if (!child.isVisibleToUser) continue
+            val r = Rect().also { child.getBoundsInScreen(it) }
+            if (r.isEmpty || r.bottom <= headerBottom + 4 || r.top >= composerTop - 4) continue
+            rows.add(RawRow(r.top, child))
+        }
+        rows.sortBy { it.top }
+
+        val result = mutableListOf<ChatMessage>()
+        var currentDateLabel: String? = null
+        var currentDayStartMillis: Long? = null
+        var viewCountHits = 0
+
+        for (rawRow in rows) {
+            val rowNode = rawRow.node
+            val rowBounds = Rect().also { rowNode.getBoundsInScreen(it) }
+            val rowDesc = rowNode.contentDescription?.toString()?.trim().orEmpty()
+
+            // Gather lightweight leaf text/desc snippets strictly from this row
+            val leafNodes = mutableListOf<LeafNode>()
+            collectRowLeaves(rowNode, depth = 0, out = leafNodes)
+
+            val combinedForViews = (rowDesc + " " + leafNodes.joinToString(" ") { it.text }).lowercase()
+            if (VIEW_COUNT_REGEX.containsMatchIn(combinedForViews)) {
+                viewCountHits++
+            }
+
+            // A) Check if this row is a Telegram date separator pill ("Today", "Yesterday", "7 دی", "December 28")
+            val candidateDateText = when {
+                leafNodes.size == 1 -> leafNodes[0].text
+                rowDesc.isNotBlank() && rowDesc.length <= 36 -> rowDesc
+                else -> ""
+            }
+            if (candidateDateText.isNotBlank()) {
+                val parsedDate = TelegramDateParser.parseDateSeparator(candidateDateText)
+                if (parsedDate != null) {
+                    currentDateLabel = parsedDate.label
+                    currentDayStartMillis = parsedDate.dayStartMillis
+                    continue
+                }
+            }
+
+            // Skip unread separator banner
+            if (isUnreadOrDateNoise(rowDesc) ||
+                (leafNodes.size == 1 && isUnreadOrDateNoise(leafNodes[0].text))
+            ) {
+                continue
+            }
+
+            // B) Parse message cleanly — prefer row's canonical Telegram contentDescription!
+            val parsedMessage = parseSingleMessageRow(
+                rowDesc = rowDesc,
+                rowBounds = rowBounds,
+                leaves = leafNodes,
+                screenWidthPx = screenWidthPx,
+                isGroupChat = isGroupChat,
+                currentDateLabel = currentDateLabel,
+                currentDayStartMillis = currentDayStartMillis
+            ) ?: continue
+
+            result.add(parsedMessage)
+        }
+
+        // Deduplicate identical consecutive captures inside the same frame
+        val deduped = mutableListOf<ChatMessage>()
+        val seenKeys = HashSet<String>()
+        for (msg in result) {
+            val key = "${msg.isOutgoing}|${msg.dateLabel.orEmpty()}|${msg.timestampHint.orEmpty()}|${msg.text}"
+            if (seenKeys.add(key)) {
+                deduped.add(msg)
+            }
+        }
+        return MessageExtractionResult(deduped, viewCountHits)
+    }
+
+    private fun parseSingleMessageRow(
+        rowDesc: String,
+        rowBounds: Rect,
+        leaves: List<LeafNode>,
+        screenWidthPx: Int,
+        isGroupChat: Boolean,
+        currentDateLabel: String?,
+        currentDayStartMillis: Long?
+    ): ChatMessage? {
+        // Check if rowDesc carries full Telegram accessibility info
+        val useRowDesc = rowDesc.isNotBlank() &&
+            !isControlDescription(rowDesc, "") &&
+            !isSystemNoise(rowDesc)
+
+        // Extract clock time from rowDesc or any tiny leaf time node
+        val parsedTime = (if (useRowDesc) TelegramDateParser.extractTime(rowDesc) else null)
+            ?: leaves.firstNotNullOfOrNull { leaf ->
+                if (TelegramDateParser.isPureTime(leaf.text)) TelegramDateParser.extractTime(leaf.text) else null
+            }
+            ?: leaves.firstNotNullOfOrNull { TelegramDateParser.extractTime(it.text) }
+
+        // Extract explicit outgoing/incoming signal before falling back to geometry
+        val combinedSignal = buildString {
+            append(rowDesc)
+            append(' ')
+            leaves.forEach { append(it.desc).append(' ').append(it.text).append(' ') }
+        }
+        val explicitOut = detectOutgoingHint(combinedSignal)
+
+        // Extract clean message body
+        val rawBody: String
+        val bodyBoundsForAlignment: Rect
+        if (useRowDesc) {
+            rawBody = cleanTelegramAccessibilityText(rowDesc)
+            // Find the largest text leaf inside the row for geometry fallback (since rowNode is often full-width!)
+            bodyBoundsForAlignment = leaves
+                .filter { !TelegramDateParser.isPureTime(it.text) && it.text.length >= 2 }
+                .maxByOrNull { it.bounds.width() * it.bounds.height() }
+                ?.bounds ?: rowBounds
+        } else {
+            val contentLeaves = leaves.filter { leaf ->
+                val t = leaf.text.trim()
+                t.isNotBlank() &&
+                    !TelegramDateParser.isPureTime(t) &&
+                    !TelegramDateParser.isLikelyDateSeparator(t) &&
+                    !isSystemNoise(t) &&
+                    !isControlDescription(t, leaf.className) &&
+                    !VIEW_COUNT_REGEX.matches(t.lowercase()) &&
+                    !PURE_NUMBER_OR_SYMBOLS_REGEX.matches(t)
+            }
+            if (contentLeaves.isEmpty()) return null
+
+            // Prefer longest meaningful body leaf (or join lines when message wraps multiple TextViews)
+            rawBody = if (contentLeaves.size == 1) {
+                cleanTelegramAccessibilityText(contentLeaves[0].text)
+            } else {
+                contentLeaves
+                    .sortedBy { it.bounds.top }
+                    .distinctBy { it.text.trim() }
+                    .joinToString("\n") { cleanTelegramAccessibilityText(it.text) }
+                    .trim()
+            }
+            bodyBoundsForAlignment = contentLeaves.first().bounds
+        }
+
+        if (rawBody.length < 2 || isSystemNoise(rawBody) || isUnreadOrDateNoise(rawBody)) return null
+        if (TelegramDateParser.isPureTime(rawBody) || TelegramDateParser.isLikelyDateSeparator(rawBody)) return null
+
+        val isOutgoing = explicitOut ?: inferOutgoingFromBounds(bodyBoundsForAlignment, screenWidthPx)
+
+        val (senderName, finalText) = if (isGroupChat && !isOutgoing) {
+            splitGroupSender(rawBody)
+        } else {
+            null to rawBody
+        }
+        if (finalText.isBlank()) return null
+
+        val timestampMillis = TelegramDateParser.combineDayAndTime(currentDayStartMillis, parsedTime)
+
+        return ChatMessage(
+            text = finalText,
+            isOutgoing = isOutgoing,
+            senderName = senderName,
+            timestampHint = parsedTime?.displayTime,
+            dateLabel = currentDateLabel,
+            messageTimestampMillis = timestampMillis
+        )
+    }
+
+    private fun extractFallbackMessages(
+        rootNode: AccessibilityNodeInfo,
+        headerBottom: Int,
+        composerTop: Int,
+        screenWidthPx: Int,
+        isGroupChat: Boolean
+    ): MessageExtractionResult {
+        val leaves = mutableListOf<LeafNode>()
+        traverseTree(rootNode, depth = 0) { node ->
+            if (!node.isVisibleToUser || node.isEditable) return@traverseTree
+            val cls = node.className?.toString().orEmpty()
+            if (cls.contains("EditText", ignoreCase = true)) return@traverseTree
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            if (bounds.isEmpty || bounds.top < headerBottom || bounds.bottom > composerTop + 6) return@traverseTree
+            if (node.childCount > 0) return@traverseTree
+            val t = pickBestContent(node.text?.toString()?.trim().orEmpty(), node.contentDescription?.toString()?.trim().orEmpty(), cls)
+            if (t.isNotBlank()) {
+                leaves.add(LeafNode(t, node.contentDescription?.toString().orEmpty(), cls, bounds))
+            }
+        }
+        leaves.sortBy { it.bounds.top }
+
+        val messages = mutableListOf<ChatMessage>()
+        var currentDateLabel: String? = null
+        var currentDayStartMillis: Long? = null
+        var viewCountHits = 0
+
+        for (leaf in leaves) {
+            if (VIEW_COUNT_REGEX.containsMatchIn(leaf.text.lowercase())) {
+                viewCountHits++
+                continue
+            }
+            val parsedDate = TelegramDateParser.parseDateSeparator(leaf.text)
+            if (parsedDate != null) {
+                currentDateLabel = parsedDate.label
+                currentDayStartMillis = parsedDate.dayStartMillis
+                continue
+            }
+            if (TelegramDateParser.isPureTime(leaf.text) || isSystemNoise(leaf.text) || isUnreadOrDateNoise(leaf.text)) continue
+            val cleaned = cleanTelegramAccessibilityText(leaf.text)
+            if (cleaned.length < 2) continue
+
+            val parsedTime = TelegramDateParser.extractTime(leaf.desc.ifBlank { leaf.text })
+            val isOutgoing = detectOutgoingHint("${leaf.desc} ${leaf.text}") ?: inferOutgoingFromBounds(leaf.bounds, screenWidthPx)
+            val (sender, body) = if (isGroupChat && !isOutgoing) splitGroupSender(cleaned) else (null to cleaned)
+            if (body.isBlank()) continue
+
+            messages.add(
+                ChatMessage(
+                    text = body,
+                    isOutgoing = isOutgoing,
+                    senderName = sender,
+                    timestampHint = parsedTime?.displayTime,
+                    dateLabel = currentDateLabel,
+                    messageTimestampMillis = TelegramDateParser.combineDayAndTime(currentDayStartMillis, parsedTime)
+                )
+            )
+        }
+        return MessageExtractionResult(messages, viewCountHits)
+    }
+
+    private fun collectRowLeaves(
+        node: AccessibilityNodeInfo?,
+        depth: Int,
+        out: MutableList<LeafNode>
+    ) {
+        if (node == null || depth > 8 || out.size > 20) return
+        if (!node.isVisibleToUser) return
+
+        val cls = node.className?.toString().orEmpty()
+        val rawText = node.text?.toString()?.trim().orEmpty()
+        val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+        val bounds = Rect().also { node.getBoundsInScreen(it) }
+
+        if (node.childCount == 0 || (rawText.isNotBlank() && node.childCount <= 1)) {
+            val best = pickBestContent(rawText, rawDesc, cls)
+            if (best.isNotBlank()) {
+                out.add(LeafNode(best, rawDesc, cls, bounds))
+            }
+            return
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectRowLeaves(child, depth + 1, out)
+        }
+    }
+
+    private fun detectBottomChannelControls(
+        rootNode: AccessibilityNodeInfo,
+        composerTop: Int,
+        screenHeight: Int
+    ): Boolean {
+        var foundChannelBtn = false
+        val floor = (composerTop - 60).coerceAtLeast((screenHeight * 0.72f).toInt())
+        traverseTree(rootNode, depth = 0) { node ->
+            if (foundChannelBtn || !node.isVisibleToUser) return@traverseTree
+            val r = Rect().also { node.getBoundsInScreen(it) }
+            if (r.top < floor) return@traverseTree
+            val t = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val d = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val combined = "$t $d"
+            if (combined.contains("join channel") ||
+                combined.contains("عضویت در کانال") ||
+                combined.contains("mute notifications") ||
+                combined.contains("unmute notifications") ||
+                t == "mute" || t == "unmute" || t == "بی‌صدا" || t == "باصدا" ||
+                t == "عضویت" || t == "join" ||
+                t == "broadcast" || t == "کانال"
+            ) {
+                foundChannelBtn = true
+            }
+        }
+        return foundChannelBtn
     }
 
     override fun findComposerNode(rootNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -165,7 +465,7 @@ class TelegramAdapter : MessengerAdapter {
             val viewId = node.viewIdResourceName.orEmpty().lowercase()
             val bounds = Rect().also { node.getBoundsInScreen(it) }
 
-            // Avoid search bars positioned at the very top of the screen
+            // Avoid search bars positioned near the top of the screen
             if (bounds.top < 320 && (hint.contains("search") || hint.contains("جستجو") || viewId.contains("search"))) {
                 return@traverseTree
             }
@@ -187,7 +487,6 @@ class TelegramAdapter : MessengerAdapter {
         val composer = findComposerNode(rootNode) ?: return false
         if (draftText.isBlank()) return false
 
-        // Strictly ONLY sets text in the composer field. Never searches for or invokes send actions.
         composer.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(
@@ -233,12 +532,13 @@ class TelegramAdapter : MessengerAdapter {
         return found
     }
 
-    private fun findMessageListTop(
+    private fun findMessageListNode(
         rootNode: AccessibilityNodeInfo,
         statusBarFloor: Int,
         composerTop: Int
-    ): Int? {
-        var bestTop: Int? = null
+    ): AccessibilityNodeInfo? {
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestHeight = 0
         traverseTree(rootNode, depth = 0) { node ->
             if (!node.isVisibleToUser) return@traverseTree
             val cls = node.className?.toString().orEmpty()
@@ -247,16 +547,17 @@ class TelegramAdapter : MessengerAdapter {
             ) return@traverseTree
 
             val bounds = Rect().also { node.getBoundsInScreen(it) }
-            if (bounds.height() > (composerTop - statusBarFloor) * 0.45f &&
+            val h = bounds.height()
+            if (h > (composerTop - statusBarFloor) * 0.42f &&
                 bounds.top >= statusBarFloor &&
-                bounds.bottom >= composerTop - 120
+                bounds.bottom >= composerTop - 160 &&
+                h > bestHeight
             ) {
-                if (bestTop == null || bounds.top < bestTop!!) {
-                    bestTop = bounds.top
-                }
+                bestHeight = h
+                bestNode = node
             }
         }
-        return bestTop
+        return bestNode
     }
 
     private fun traverseTree(
@@ -276,7 +577,6 @@ class TelegramAdapter : MessengerAdapter {
     private fun pickBestContent(rawText: String, rawDesc: String, className: String): String {
         return when {
             rawText.isNotBlank() -> rawText
-            // Telegram often puts full message body inside contentDescription on custom cells
             rawDesc.isNotBlank() && !isControlDescription(rawDesc, className) -> rawDesc
             else -> ""
         }
@@ -299,6 +599,12 @@ class TelegramAdapter : MessengerAdapter {
         return false
     }
 
+    private fun isUnreadOrDateNoise(text: String): Boolean {
+        val l = text.trim().lowercase()
+        return l == "unread messages" || l == "پیام‌های خوانده نشده" ||
+            l.startsWith("pinned message") || l.startsWith("پیام سنجاق")
+    }
+
     private fun isSystemNoise(text: String): Boolean {
         val lower = text.trim().lowercase()
         if (lower.length <= 1) return true
@@ -312,7 +618,8 @@ class TelegramAdapter : MessengerAdapter {
             "send", "ارسال", "attach", "پیوست", "search", "جستجو",
             "reply", "پاسخ", "forward", "بازارسال", "edit", "ویرایش",
             "copied", "کپی شد", "telegram", "تلگرام", "new message",
-            "scroll to bottom", "رفتن به پایین", "mute", "unmute", "بی‌صدا"
+            "scroll to bottom", "رفتن به پایین", "mute", "unmute", "بی‌صدا",
+            "join", "عضویت", "باصدا"
         )
         return lower in noise ||
             lower.startsWith("scroll to bottom") ||
@@ -329,6 +636,7 @@ class TelegramAdapter : MessengerAdapter {
             l.contains("typing") || l.contains("در حال تایپ") ||
             l.contains("member") || l.contains("عضو") ||
             l.contains("subscriber") || l.contains("مشترک") ||
+            l.contains("دنبال‌کننده") ||
             l == "bot" || l == "ربات" ||
             l.contains("recording") || l.contains("در حال ضبط") ||
             l.contains("connecting") || l.contains("در حال اتصال") ||
@@ -342,58 +650,66 @@ class TelegramAdapter : MessengerAdapter {
         if (isControlDescription(trimmed, "") || isSystemNoise(trimmed) || isSubtitleOrStatusText(trimmed)) {
             return false
         }
-        if (isPureTimestamp(trimmed)) return false
+        if (TelegramDateParser.isPureTime(trimmed)) return false
         if (trimmed.contains("http://", ignoreCase = true) || trimmed.contains("https://", ignoreCase = true)) {
             return false
         }
         if (trimmed.endsWith("%") || PURE_NUMBER_OR_SYMBOLS_REGEX.matches(trimmed)) return false
-        // Must contain at least one Persian/Arabic/Latin letter
         return trimmed.any { it.isLetter() }
     }
 
-    private fun isPureTimestamp(text: String): Boolean {
-        val trimmed = text.trim()
-        return PURE_TIME_REGEX.matches(trimmed)
-    }
-
-    private fun detectOutgoingHint(desc: String, text: String): Boolean? {
-        val combined = "$desc $text".lowercase()
+    private fun detectOutgoingHint(combined: String): Boolean? {
+        val l = combined.lowercase()
         return when {
-            combined.contains("seen") ||
-                combined.contains("sent by you") ||
-                combined.contains("delivered") ||
-                combined.contains("ارسال شد") ||
-                combined.contains("دیده شد") ||
-                combined.contains("خوانده شد") ||
-                combined.contains("شما:") -> true
-            combined.contains("received") ||
-                combined.contains("دریافت شده") -> false
+            l.contains("received") || l.contains("دریافت شد") || l.contains("دریافت شده") -> false
+            l.contains("sent by you") ||
+                l.contains("sent at") ||
+                l.contains("seen at") ||
+                l.contains("seen") ||
+                l.contains("delivered") ||
+                l.contains("read at") ||
+                l.contains("ارسال شد") ||
+                l.contains("ارسال شده") ||
+                l.contains("دیده شد") ||
+                l.contains("دیده شده") ||
+                l.contains("خوانده شد") ||
+                l.contains("شما:") ||
+                l.startsWith("you:") -> true
             else -> null
         }
     }
 
     private fun inferOutgoingFromBounds(bounds: Rect, screenWidthPx: Int): Boolean {
         if (screenWidthPx <= 0) return false
-        val center = bounds.exactCenterX()
+        // Never trust geometry of full-width container rows
+        if (bounds.width() > screenWidthPx * 0.85f) return false
         val rightGap = (screenWidthPx - bounds.right).coerceAtLeast(0)
         val leftGap = bounds.left.coerceAtLeast(0)
-        return center > screenWidthPx * 0.56f && rightGap < leftGap
+        return rightGap + 24 < leftGap
     }
 
     private fun cleanTelegramAccessibilityText(raw: String): String {
-        return raw
-            .replace(Regex("\\s*(Sent|Seen|Delivered|ارسال شده|دیده شده|خوانده شد)\\s*[,،.]?\\s*", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("\\b(at\\s+)?\\d{1,2}:\\d{2}\\s*(AM|PM|ق\\.ظ|ب\\.ظ)?\\b", RegexOption.IGNORE_CASE), " ")
+        val cleaned = raw
+            .replace(TRAILING_STATUS_AND_TIME_REGEX, "")
+            .replace(TRAILING_TIME_REGEX, "")
+            .replace(EDITED_WORD_REGEX, " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+            .trimEnd(',', '،', '.')
+            .trim()
+        return cleaned.ifBlank { raw.trim() }
     }
 
-    private fun extractGroupSenderPrefix(text: String): String? {
+    private fun splitGroupSender(text: String): Pair<String?, String> {
         val idx = text.indexOf(':')
         if (idx in 2..28 && !text.substring(0, idx).contains("http")) {
-            return text.substring(0, idx).trim()
+            val sender = text.substring(0, idx).trim()
+            val body = text.substring(idx + 1).trim()
+            if (sender.isNotBlank() && body.isNotBlank()) {
+                return sender to body
+            }
         }
-        return null
+        return null to text
     }
 
     private fun extractContactHeader(
@@ -401,13 +717,19 @@ class TelegramAdapter : MessengerAdapter {
         screenWidthPx: Int,
         hasBackAnchor: Boolean
     ): HeaderInfo {
-        val validForSubtitle = candidates.firstOrNull { isSubtitleOrStatusText(it.text) }?.text
-        val isGroup = validForSubtitle?.let {
-            val l = it.lowercase()
-            l.contains("member") || l.contains("subscriber") || l.contains("عضو") || l.contains("مشترک")
-        } ?: false
+        val subtitle = candidates.firstOrNull { isSubtitleOrStatusText(it.text) }?.text
+        val subLower = subtitle?.lowercase().orEmpty()
 
-        // Score candidates strictly preferring explicit title IDs & nodes aligned with Back button
+        val isChannel = subLower.contains("subscriber") ||
+            subLower.contains("مشترک") ||
+            subLower.contains("دنبال‌کننده") ||
+            subLower.contains("channel") ||
+            subLower.contains("کانال")
+
+        val isGroup = !isChannel && (
+            subLower.contains("member") || subLower.contains("عضو")
+            )
+
         val scored = candidates
             .filter { cand ->
                 isValidContactName(cand.text) &&
@@ -418,23 +740,25 @@ class TelegramAdapter : MessengerAdapter {
                 var score = 0
                 if (cand.viewId.contains("title") || cand.viewId.contains("name")) score += 100
                 if (cand.isInsideBackRow) score += 60
-                if (validForSubtitle != null) score += 20
-                // Prefer the upper line (contact name sits above "last seen")
+                if (subtitle != null) score += 20
                 score -= (cand.bounds.top / 10)
                 score
             }
 
         val best = scored.firstOrNull()
-            ?: return HeaderInfo(name = "", subtitle = validForSubtitle, isGroup = isGroup, isVerified = false)
+            ?: return HeaderInfo(
+                name = "",
+                subtitle = subtitle,
+                isGroup = isGroup,
+                isChannel = isChannel,
+                isVerified = false
+            )
 
-        // Require either a Back-button anchor, a real subtitle ("online"/"last seen"/"members"),
-        // or an explicit title viewId to avoid ever treating random top text as a contact!
         val verified = hasBackAnchor ||
-            validForSubtitle != null ||
+            subtitle != null ||
             best.viewId.contains("title") ||
             best.isInsideBackRow
 
-        // Clean trailing status text if Telegram concatenated "Ali, last seen recently" in one node
         val cleanedName = best.text
             .split(',', '،', '\n')
             .firstOrNull()
@@ -444,24 +768,36 @@ class TelegramAdapter : MessengerAdapter {
         return if (verified && isValidContactName(cleanedName)) {
             HeaderInfo(
                 name = cleanedName,
-                subtitle = validForSubtitle,
+                subtitle = subtitle,
                 isGroup = isGroup,
+                isChannel = isChannel,
                 isVerified = true
             )
         } else {
-            HeaderInfo(name = "", subtitle = validForSubtitle, isGroup = isGroup, isVerified = false)
+            HeaderInfo(
+                name = "",
+                subtitle = subtitle,
+                isGroup = isGroup,
+                isChannel = isChannel,
+                isVerified = false
+            )
         }
     }
 
-    private fun buildSignature(contactName: String, messages: List<ChatMessage>): String {
+    private fun buildSignature(contactName: String, messages: List<ChatMessage>, isChannel: Boolean): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val payload = buildString {
+            append(if (isChannel) "CH:" else "CT:")
             append(contactName)
             append('|')
-            messages.takeLast(8).forEach {
+            messages.takeLast(10).forEach {
                 append(if (it.isOutgoing) 'O' else 'I')
                 append(':')
-                append(it.text.take(80))
+                append(it.dateLabel.orEmpty())
+                append(':')
+                append(it.timestampHint.orEmpty())
+                append(':')
+                append(it.text.take(64))
                 append('|')
             }
         }
@@ -480,19 +816,29 @@ class TelegramAdapter : MessengerAdapter {
         val name: String,
         val subtitle: String?,
         val isGroup: Boolean,
+        val isChannel: Boolean,
         val isVerified: Boolean
     )
 
-    private data class IndexedNode(
+    private data class LeafNode(
         val text: String,
-        val rawDesc: String,
-        val bounds: Rect,
-        val isOutHint: Boolean?
+        val desc: String,
+        val className: String,
+        val bounds: Rect
     )
 
     companion object {
         private const val MAX_TREE_DEPTH = 28
-        private val PURE_TIME_REGEX = Regex("^\\d{1,2}:\\d{2}(\\s*(AM|PM|ق\\.ظ|ب\\.ظ))?$", RegexOption.IGNORE_CASE)
-        private val PURE_NUMBER_OR_SYMBOLS_REGEX = Regex("^[\\d\\s:./,،%+\\-–—_@#()\\[\\]]+$")
+        private val VIEW_COUNT_REGEX = Regex("\\b\\d+(?:[.,]\\d+)?[km]?\\s*views?\\b|بازدید", RegexOption.IGNORE_CASE)
+        private val PURE_NUMBER_OR_SYMBOLS_REGEX = Regex("^[\\d۰-۹٠-٩\\s:./,،%+\\-–—_@#()\\[\\]]+$")
+        private val TRAILING_STATUS_AND_TIME_REGEX = Regex(
+            "\\s*,?\\s*(?:Sent|Seen|Read|Delivered|Received|ارسال شده|ارسال شد|دیده شده|دیده شد|خوانده شد|دریافت شده|دریافت شد)(?:\\s+(?:at|در)\\s+[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?:\\s*(?:AM|PM|ق\\.ظ|ب\\.ظ|ق‌\\.ظ|ب‌\\.ظ))?)?\\s*[,.،]?\\s*$",
+            RegexOption.IGNORE_CASE
+        )
+        private val TRAILING_TIME_REGEX = Regex(
+            "\\s*,?\\s*(?:at|در)?\\s*[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}\\s*(?:AM|PM|ق\\.ظ|ب\\.ظ|ق‌\\.ظ|ب‌\\.ظ)?\\s*$",
+            RegexOption.IGNORE_CASE
+        )
+        private val EDITED_WORD_REGEX = Regex("\\s*\\b(?:Edited|ویرایش شده|ویرایش‌شده)\\b\\s*", RegexOption.IGNORE_CASE)
     }
 }

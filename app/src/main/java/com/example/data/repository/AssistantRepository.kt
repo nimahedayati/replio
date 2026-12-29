@@ -20,14 +20,12 @@ import com.example.data.model.GenerationResult
 import com.example.data.model.MessengerApps
 import com.example.data.model.ReplyTone
 import com.example.data.remote.OpenAiCompatibleClient
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.security.MessageDigest
 
 class AssistantRepository(
@@ -39,11 +37,6 @@ class AssistantRepository(
     private val apiClient: OpenAiCompatibleClient
 ) {
     private val messagePersistMutex = Mutex()
-
-    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-    private val jsonMapAdapter = moshi.adapter<Map<String, Any?>>(
-        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
-    )
 
     val configFlow: StateFlow<AssistantConfig> = configStore.config
 
@@ -144,7 +137,7 @@ class AssistantRepository(
      * Uses anchor-based sequence ordering so scrolling up inserts older messages BEFORE existing anchors.
      */
     suspend fun persistObservedMessages(snapshot: ConversationSnapshot): Int {
-        if (!snapshot.isHeaderVerified || snapshot.messages.isEmpty()) return 0
+        if (!snapshot.isHeaderVerified || snapshot.isChannel || snapshot.messages.isEmpty()) return 0
         val cleanName = snapshot.contactName.trim()
         if (cleanName.length !in 2..42 || cleanName == "گفتگوی فعال تلگرام") return 0
 
@@ -152,19 +145,25 @@ class AssistantRepository(
             val unifiedKey = MessengerApps.normalizeContactKey(cleanName)
             val messengerId = snapshot.messengerId.trim().lowercase()
 
-            // Ensure unified contact exists before attaching messages
             recordObservedContact(snapshot, allowCreate = true)
 
             val existing = chatMessageDao.getMessages(unifiedKey, messengerId)
             val existingByHash = existing.associateBy { it.dedupHash }
             var maxOrder = existing.maxOfOrNull { it.sequenceOrder } ?: (System.currentTimeMillis() * 100L)
+            val now = System.currentTimeMillis()
 
             // Deduplicate within the incoming visible batch itself (preserving top-to-bottom order)
             val seenInBatch = LinkedHashMap<String, ChatMessage>()
             for (msg in snapshot.messages) {
                 val cleanedText = msg.text.trim()
                 if (cleanedText.isBlank()) continue
-                val hash = computeMessageHash(cleanedText, msg.isOutgoing, msg.senderName)
+                val hash = computeMessageHash(
+                    text = cleanedText,
+                    isOutgoing = msg.isOutgoing,
+                    senderName = msg.senderName,
+                    dateLabel = msg.dateLabel,
+                    timestampHint = msg.timestampHint
+                )
                 if (!seenInBatch.containsKey(hash)) {
                     seenInBatch[hash] = msg.copy(text = cleanedText)
                 }
@@ -175,12 +174,41 @@ class AssistantRepository(
             val anchorOrders = Array<Long?>(batchList.size) { idx ->
                 existingByHash[batchList[idx].key]?.sequenceOrder
             }
+            val anchorTimestamps = Array<Long?>(batchList.size) { idx ->
+                val exTs = existingByHash[batchList[idx].key]?.messageTimestampMillis
+                val msgTs = batchList[idx].value.messageTimestampMillis
+                when {
+                    msgTs > 0L -> msgTs
+                    exTs != null && exTs > 0L -> exTs
+                    else -> null
+                }
+            }
 
-            // Skip work fast if every single visible message is already saved
             if (anchorOrders.all { it != null }) return@withLock 0
 
+            // Assign a smooth chronological timestamp for any untimed message based on neighbors
+            val resolvedTimestamps = LongArray(batchList.size)
+            for (k in batchList.indices) {
+                val direct = anchorTimestamps[k]
+                if (direct != null && direct > 0L) {
+                    resolvedTimestamps[k] = direct
+                } else {
+                    val leftTs = (k - 1 downTo 0).firstNotNullOfOrNull { idx ->
+                        anchorTimestamps[idx]?.takeIf { it > 0L }
+                    }
+                    val rightTs = (k + 1 until batchList.size).firstNotNullOfOrNull { idx ->
+                        anchorTimestamps[idx]?.takeIf { it > 0L }
+                    }
+                    resolvedTimestamps[k] = when {
+                        leftTs != null && rightTs != null && rightTs > leftTs -> leftTs + ((rightTs - leftTs) / 2L)
+                        leftTs != null -> leftTs + 1000L
+                        rightTs != null -> (rightTs - 1000L).coerceAtLeast(1L)
+                        else -> now - ((batchList.size - k) * 1000L)
+                    }
+                }
+            }
+
             val toInsert = mutableListOf<ChatMessageEntity>()
-            val now = System.currentTimeMillis()
 
             var i = 0
             while (i < batchList.size) {
@@ -192,7 +220,7 @@ class AssistantRepository(
                 while (i < batchList.size && anchorOrders[i] == null) {
                     i++
                 }
-                val runEnd = i // exclusive
+                val runEnd = i
                 val runCount = runEnd - runStart
 
                 val leftOrder = if (runStart > 0) anchorOrders[runStart - 1] else null
@@ -206,21 +234,15 @@ class AssistantRepository(
                             val span = rightOrder - leftOrder
                             leftOrder + ((span * (offset + 1)) / (runCount + 1))
                         }
-                        rightOrder != null -> {
-                            // User scrolled up to reveal older messages above the earliest anchor
-                            rightOrder - ((runCount - offset) * ORDER_STEP)
-                        }
-                        leftOrder != null -> {
-                            // New messages below the last known anchor
-                            val base = maxOf(leftOrder, maxOrder)
-                            base + ((offset + 1) * ORDER_STEP)
-                        }
-                        else -> {
-                            // First capture for this contact+app (or disconnected scroll jump)
-                            maxOrder + ((offset + 1) * ORDER_STEP)
-                        }
+                        rightOrder != null -> rightOrder - ((runCount - offset) * ORDER_STEP)
+                        leftOrder != null -> maxOf(leftOrder, maxOrder) + ((offset + 1) * ORDER_STEP)
+                        else -> maxOrder + ((offset + 1) * ORDER_STEP)
                     }
                     if (seqOrder > maxOrder) maxOrder = seqOrder
+
+                    val finalTs = resolvedTimestamps[idx]
+                    val resolvedDayLabel = msg.dateLabel?.takeIf { it.isNotBlank() }
+                        ?: if (finalTs > 0L) com.example.messenger.TelegramDateParser.formatDayLabel(finalTs) else null
 
                     toInsert.add(
                         ChatMessageEntity(
@@ -231,6 +253,8 @@ class AssistantRepository(
                             isOutgoing = msg.isOutgoing,
                             senderName = msg.senderName,
                             timestampHint = msg.timestampHint,
+                            dateLabel = resolvedDayLabel,
+                            messageTimestampMillis = finalTs,
                             sequenceOrder = seqOrder,
                             capturedAtMillis = now
                         )
@@ -287,13 +311,21 @@ class AssistantRepository(
                 text = entity.text,
                 isOutgoing = entity.isOutgoing,
                 senderName = entity.senderName,
-                timestampHint = entity.timestampHint
+                timestampHint = entity.timestampHint,
+                dateLabel = entity.dateLabel,
+                messageTimestampMillis = entity.messageTimestampMillis
             )
         }
         snapshot.messages.forEach { msg ->
             val cleaned = msg.text.trim()
             if (cleaned.isNotBlank()) {
-                val hash = computeMessageHash(cleaned, msg.isOutgoing, msg.senderName)
+                val hash = computeMessageHash(
+                    text = cleaned,
+                    isOutgoing = msg.isOutgoing,
+                    senderName = msg.senderName,
+                    dateLabel = msg.dateLabel,
+                    timestampHint = msg.timestampHint
+                )
                 if (!merged.containsKey(hash)) {
                     merged[hash] = msg.copy(text = cleaned)
                 }
@@ -302,14 +334,28 @@ class AssistantRepository(
         return merged.values.toList().takeLast(maxMessages)
     }
 
-    private fun computeMessageHash(text: String, isOutgoing: Boolean, senderName: String?): String {
+    private fun computeMessageHash(
+        text: String,
+        isOutgoing: Boolean,
+        senderName: String?,
+        dateLabel: String? = null,
+        timestampHint: String? = null
+    ): String {
         val normalized = text
             .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E]"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
             .lowercase()
         val sender = senderName?.trim()?.lowercase().orEmpty()
-        val payload = "${if (isOutgoing) "O" else "I"}|$sender|$normalized"
+        val timePart = timestampHint?.trim().orEmpty()
+        val datePart = dateLabel?.trim()?.lowercase().orEmpty()
+        // Include date+time when available so distinct "سلام" messages across days are preserved,
+        // while scrolling over the exact same message produces the exact same hash and never duplicates.
+        val payload = if (timePart.isNotBlank() || datePart.isNotBlank()) {
+            "${if (isOutgoing) "O" else "I"}|$sender|$datePart|$timePart|$normalized"
+        } else {
+            "${if (isOutgoing) "O" else "I"}|$sender|$normalized"
+        }
         val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
         return digest.take(12).joinToString("") { "%02x".format(it) }
     }
@@ -426,7 +472,7 @@ class AssistantRepository(
             customImprovePrompt = config.improvePrompt
         )
 
-        return when (val rawResult = apiClient.generateReply(config, messages, temperature = 0.55, maxTokens = 480)) {
+        return when (val rawResult = apiClient.generateReply(config, messages, temperature = 0.55, maxTokens = 900)) {
             is GenerationResult.Error -> DraftReviewResult.Error(rawResult.messageFa)
             is GenerationResult.Success -> {
                 val parsed = parseDraftReviewJson(rawResult.text, fallbackDraft = draft)
@@ -462,17 +508,17 @@ class AssistantRepository(
             cleaned
         }
 
-        val map = runCatching { jsonMapAdapter.fromJson(jsonCandidate) }.getOrNull()
-        if (map != null) {
-            val verdict = DraftReviewVerdict.fromRaw(map["verdict"] as? String)
-            val feedback = (map["feedback"] as? String)?.trim().orEmpty().ifBlank {
+        val obj = runCatching { JSONObject(jsonCandidate) }.getOrNull()
+        if (obj != null) {
+            val verdict = DraftReviewVerdict.fromRaw(obj.optString("verdict"))
+            val feedback = obj.optString("feedback").trim().ifBlank {
                 when (verdict) {
                     DraftReviewVerdict.GOOD -> "متن شما خوب و آماده ارسال است."
                     DraftReviewVerdict.CAUTION -> "پیشنهاد می‌شود قبل از ارسال، لحن این پیام را کمی آرام‌تر کنید."
                     DraftReviewVerdict.IMPROVE -> "نسخه روان‌تر و طبیعی‌تر آماده شد."
                 }
             }
-            val improved = (map["improved"] as? String)?.trim().orEmpty().ifBlank { fallbackDraft }
+            val improved = obj.optString("improved").trim().ifBlank { fallbackDraft }
             return ParsedReview(verdict, feedback, improved)
         }
 

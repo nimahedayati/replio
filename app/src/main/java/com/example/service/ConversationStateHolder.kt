@@ -21,6 +21,9 @@ object ConversationStateHolder {
     private val _isOverlayRunning = MutableStateFlow(false)
     val isOverlayRunning: StateFlow<Boolean> = _isOverlayRunning.asStateFlow()
 
+    private val _isInDirectChatScreen = MutableStateFlow(false)
+    val isInDirectChatScreen: StateFlow<Boolean> = _isInDirectChatScreen.asStateFlow()
+
     private val _activeSnapshot = MutableStateFlow<ConversationSnapshot?>(null)
     val activeSnapshot: StateFlow<ConversationSnapshot?> = _activeSnapshot.asStateFlow()
 
@@ -58,10 +61,19 @@ object ConversationStateHolder {
 
     fun setAccessibilityConnected(connected: Boolean) {
         _isAccessibilityConnected.value = connected
+        if (!connected) {
+            _isInDirectChatScreen.value = false
+        }
     }
 
     fun setOverlayRunning(running: Boolean) {
         _isOverlayRunning.value = running
+    }
+
+    fun setInDirectChatScreen(inChat: Boolean) {
+        if (_isInDirectChatScreen.value != inChat) {
+            _isInDirectChatScreen.value = inChat
+        }
     }
 
     fun publishSnapshot(snapshot: ConversationSnapshot) {

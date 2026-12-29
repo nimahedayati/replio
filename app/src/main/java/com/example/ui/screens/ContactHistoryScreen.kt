@@ -235,8 +235,32 @@ fun ContactHistoryScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(filteredMessages, key = { it.id }) { msg ->
-                            HistoryMessageBubble(message = msg)
+                        filteredMessages.forEachIndexed { index, msg ->
+                            val currentDay = msg.dateLabel?.takeIf { it.isNotBlank() }
+                                ?: if (msg.messageTimestampMillis > 0L) {
+                                    com.example.messenger.TelegramDateParser.formatDayLabel(msg.messageTimestampMillis)
+                                } else {
+                                    ""
+                                }
+                            val prevDay = if (index > 0) {
+                                val prev = filteredMessages[index - 1]
+                                prev.dateLabel?.takeIf { it.isNotBlank() }
+                                    ?: if (prev.messageTimestampMillis > 0L) {
+                                        com.example.messenger.TelegramDateParser.formatDayLabel(prev.messageTimestampMillis)
+                                    } else {
+                                        ""
+                                    }
+                            } else {
+                                ""
+                            }
+                            if (currentDay.isNotBlank() && currentDay != prevDay) {
+                                item(key = "day_${msg.id}_$currentDay") {
+                                    DateSeparatorPill(label = currentDay)
+                                }
+                            }
+                            item(key = msg.id) {
+                                HistoryMessageBubble(message = msg)
+                            }
                         }
                     }
                 }
@@ -263,6 +287,29 @@ fun ContactHistoryScreen(
                 TextButton(onClick = { showClearConfirm = false }) { Text("انصراف") }
             }
         )
+    }
+}
+
+@Composable
+private fun DateSeparatorPill(label: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+        }
     }
 }
 
@@ -295,7 +342,7 @@ private fun HistoryMessageBubble(message: ChatMessageEntity) {
                 }
             )
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 val label = when {
                     isOutgoing -> "من"
                     !message.senderName.isNullOrBlank() -> message.senderName
@@ -314,6 +361,15 @@ private fun HistoryMessageBubble(message: ChatMessageEntity) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                if (!message.timestampHint.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = message.timestampHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        modifier = Modifier.align(Alignment.End)
+                    )
+                }
             }
         }
     }

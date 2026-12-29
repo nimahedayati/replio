@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChatMessageEntity::class,
         DraftHistoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -54,7 +54,6 @@ abstract class AppDatabase : RoomDatabase() {
                     "CREATE INDEX IF NOT EXISTS `index_chat_messages_contactKey_messengerId_sequenceOrder` " +
                         "ON `chat_messages` (`contactKey`, `messengerId`, `sequenceOrder`)"
                 )
-                // Migrate legacy messenger-prefixed contact keys (e.g. "telegram:ali") to unified keys ("contact:ali")
                 db.execSQL(
                     """
                     UPDATE OR IGNORE `contact_memories`
@@ -65,13 +64,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `dateLabel` TEXT")
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `messageTimestampMillis` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("DROP INDEX IF EXISTS `index_chat_messages_contactKey_messengerId_sequenceOrder`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chat_messages_contactKey_messengerId_messageTimestampMillis_sequenceOrder` " +
+                        "ON `chat_messages` (`contactKey`, `messengerId`, `messageTimestampMillis`, `sequenceOrder`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "negar_assistant.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

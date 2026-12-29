@@ -37,7 +37,7 @@ data class ContactMemoryEntity(
     tableName = "chat_messages",
     indices = [
         Index(value = ["contactKey", "messengerId", "dedupHash"], unique = true),
-        Index(value = ["contactKey", "messengerId", "sequenceOrder"])
+        Index(value = ["contactKey", "messengerId", "messageTimestampMillis", "sequenceOrder"])
     ]
 )
 data class ChatMessageEntity(
@@ -49,6 +49,8 @@ data class ChatMessageEntity(
     val isOutgoing: Boolean,
     val senderName: String? = null,
     val timestampHint: String? = null,
+    val dateLabel: String? = null,
+    val messageTimestampMillis: Long = 0L,
     val sequenceOrder: Long,
     val capturedAtMillis: Long = System.currentTimeMillis()
 )

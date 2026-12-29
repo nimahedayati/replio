@@ -3,9 +3,6 @@ package com.example.data.remote
 import com.example.data.model.AssistantConfig
 import com.example.data.model.ConnectionTestResult
 import com.example.data.model.GenerationResult
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -13,111 +10,185 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight OkHttp + Moshi client for any OpenAI-compatible /chat/completions endpoint.
- * Never logs API keys or Authorization headers.
+ * Rock-solid OkHttp + org.json client for any OpenAI-compatible /chat/completions endpoint.
+ * Zero reflection (R8/release-safe), supports reasoning models (max_completion_tokens retry),
+ * multipart content arrays, and surfaces clear actionable errors without logging secrets.
  */
 class OpenAiCompatibleClient {
 
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
-
-    private val mapAdapter = moshi.adapter<Map<String, Any?>>(
-        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
-    )
-
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
     suspend fun generateReply(
         config: AssistantConfig,
         messages: List<Pair<String, String>>,
         temperature: Double = 0.72,
-        maxTokens: Int = 360
+        maxTokens: Int = 800
     ): GenerationResult = withContext(Dispatchers.IO) {
         val endpoint = buildChatCompletionsUrl(config)
             ?: return@withContext GenerationResult.Error(
-                if (config.baseUrl.startsWith("http://", ignoreCase = true) && !config.allowHttpLocal) {
-                    "برای استفاده از آدرس HTTP (سرور محلی)، ابتدا گزینه «اجازه HTTP برای سرور محلی» را در تنظیمات فعال کنید."
+                if (config.baseUrl.trim().startsWith("http://", ignoreCase = true) && !config.allowHttpLocal) {
+                    "برای آدرس HTTP گزینه «اجازه HTTP برای سرور محلی» را در تنظیمات روشن کنید."
                 } else {
                     "آدرس API نامعتبر است. مثال: https://api.openai.com/v1"
                 }
             )
 
-        if (config.model.isBlank()) {
-            return@withContext GenerationResult.Error("نام مدل هوش مصنوعی در تنظیمات وارد نشده است.")
+        val modelName = config.model.trim()
+        if (modelName.isBlank()) {
+            return@withContext GenerationResult.Error("نام مدل در تنظیمات خالی است.")
         }
 
-        if (config.apiKey.isBlank() && !config.allowHttpLocal) {
-            return@withContext GenerationResult.Error("کلید API وارد نشده است. آن را در بخش تنظیمات ذخیره کنید.")
+        val apiKey = config.apiKey.trim()
+        if (apiKey.isBlank() && !config.allowHttpLocal) {
+            return@withContext GenerationResult.Error("کلید API در تنظیمات ذخیره نشده است.")
         }
 
-        val payload = mapOf(
-            "model" to config.model.trim(),
-            "messages" to messages.map { (role, content) ->
-                mapOf("role" to role, "content" to content)
-            },
-            "temperature" to temperature,
-            "max_tokens" to maxTokens
+        // First attempt: standard OpenAI-compatible payload
+        val firstAttempt = executeCompletionCall(
+            endpoint = endpoint,
+            apiKey = apiKey,
+            model = modelName,
+            messages = messages,
+            temperature = temperature,
+            maxTokens = maxTokens,
+            useMaxCompletionTokens = false,
+            includeTemperature = true
         )
 
-        val bodyJson = mapAdapter.toJson(payload)
+        // Auto-retry if newer models (o1/o3/o4/gpt-5) reject max_tokens or custom temperature
+        if (firstAttempt is AttemptOutcome.HttpError && firstAttempt.code == 400) {
+            val lowerErr = firstAttempt.rawError.lowercase()
+            val needsCompletionTokens = lowerErr.contains("max_completion_tokens") ||
+                (lowerErr.contains("max_tokens") && lowerErr.contains("unsupported"))
+            val rejectsTemperature = lowerErr.contains("temperature")
+
+            if (needsCompletionTokens || rejectsTemperature) {
+                val retryAttempt = executeCompletionCall(
+                    endpoint = endpoint,
+                    apiKey = apiKey,
+                    model = modelName,
+                    messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens,
+                    useMaxCompletionTokens = needsCompletionTokens,
+                    includeTemperature = !rejectsTemperature
+                )
+                return@withContext retryAttempt.toGenerationResult(modelName)
+            }
+        }
+
+        firstAttempt.toGenerationResult(modelName)
+    }
+
+    private fun executeCompletionCall(
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        messages: List<Pair<String, String>>,
+        temperature: Double,
+        maxTokens: Int,
+        useMaxCompletionTokens: Boolean,
+        includeTemperature: Boolean
+    ): AttemptOutcome {
+        val bodyJson = try {
+            val messagesArray = JSONArray()
+            messages.forEach { (role, content) ->
+                messagesArray.put(
+                    JSONObject()
+                        .put("role", role)
+                        .put("content", content)
+                )
+            }
+            JSONObject().apply {
+                put("model", model)
+                put("messages", messagesArray)
+                if (includeTemperature) {
+                    put("temperature", temperature)
+                }
+                if (useMaxCompletionTokens) {
+                    put("max_completion_tokens", maxTokens)
+                } else {
+                    put("max_tokens", maxTokens)
+                }
+            }.toString()
+        } catch (e: Exception) {
+            return AttemptOutcome.Failure("خطا در ساخت درخواست: ${e.message ?: "نامشخص"}")
+        }
+
         val requestBuilder = Request.Builder()
             .url(endpoint)
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
 
-        if (config.apiKey.isNotBlank()) {
-            requestBuilder.header("Authorization", "Bearer ${config.apiKey.trim()}")
+        if (apiKey.isNotBlank()) {
+            requestBuilder.header("Authorization", "Bearer $apiKey")
         }
-
-        // OpenRouter friendly optional header
         if (endpoint.contains("openrouter.ai", ignoreCase = true)) {
-            requestBuilder.header("X-Title", "Replio Telegram Assistant")
+            requestBuilder.header("X-Title", "Replio")
         }
 
-        try {
+        return try {
             httpClient.newCall(requestBuilder.build()).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val serverMsg = extractErrorMessage(rawBody)
-                    val friendly = when (response.code) {
-                        401, 403 -> "کلید API نامعتبر یا فاقد دسترسی است (${response.code})."
-                        404 -> "مدل یا آدرس API پیدا نشد (${response.code})."
-                        429 -> "محدودیت تعداد درخواست یا اعتبار حساب (429)."
-                        in 500..599 -> "خطای داخلی سرور هوش مصنوعی (${response.code})."
-                        else -> "خطا در دریافت پاسخ (${response.code})${if (serverMsg.isNotBlank()) ": $serverMsg" else ""}"
-                    }
-                    return@withContext GenerationResult.Error(friendly)
+                    return AttemptOutcome.HttpError(response.code, serverMsg)
                 }
 
                 val parsed = extractAssistantText(rawBody)
                 if (parsed.isNullOrBlank()) {
-                    return@withContext GenerationResult.Error("پاسخ سرور خالی بود یا قالب سازگار با OpenAI نداشت.")
+                    return AttemptOutcome.Failure("پاسخ سرور خالی بود. مدل یا تنظیمات API را بررسی کنید.")
                 }
 
-                GenerationResult.Success(
-                    text = parsed.trim().removeSurrounding("\"").removeSurrounding("«", "»").trim(),
-                    modelUsed = config.model.trim()
-                )
+                val cleaned = cleanModelOutput(parsed)
+                if (cleaned.isBlank()) {
+                    return AttemptOutcome.Failure("متن خروجی مدل خالی بود.")
+                }
+
+                AttemptOutcome.Success(cleaned)
             }
         } catch (_: SocketTimeoutException) {
-            GenerationResult.Error("زمان انتظار برای پاسخ سرور تمام شد. اتصال اینترنت یا مدل را بررسی کنید.")
+            AttemptOutcome.Failure("زمان پاسخ سرور تمام شد. اینترنت یا VPN را بررسی کنید.")
         } catch (_: UnknownHostException) {
-            GenerationResult.Error("دسترسی به سرور API برقرار نشد. آدرس API و اینترنت را بررسی کنید.")
+            AttemptOutcome.Failure("اتصال به سرور برقرار نشد. اینترنت یا آدرس API را بررسی کنید.")
         } catch (e: IOException) {
-            GenerationResult.Error("خطای شبکه: ${e.message ?: "نامشخص"}")
-        } catch (_: Exception) {
-            GenerationResult.Error("خطای غیرمنتظره در پردازش پاسخ هوش مصنوعی.")
+            AttemptOutcome.Failure("خطای شبکه: ${e.message?.take(80) ?: "نامشخص"}")
+        } catch (e: Exception) {
+            AttemptOutcome.Failure("خطا در پردازش پاسخ: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private sealed class AttemptOutcome {
+        data class Success(val text: String) : AttemptOutcome()
+        data class HttpError(val code: Int, val rawError: String) : AttemptOutcome()
+        data class Failure(val messageFa: String) : AttemptOutcome()
+
+        fun toGenerationResult(modelName: String): GenerationResult = when (this) {
+            is Success -> GenerationResult.Success(text = text, modelUsed = modelName)
+            is Failure -> GenerationResult.Error(messageFa)
+            is HttpError -> {
+                val friendly = when (code) {
+                    401, 403 -> "کلید API نامعتبر یا فاقد دسترسی است ($code)."
+                    404 -> "مدل یا آدرس API پیدا نشد ($code)."
+                    429 -> "محدودیت درخواست یا تمام شدن اعتبار (429)."
+                    in 500..599 -> "خطای سرور هوش مصنوعی ($code)."
+                    else -> if (rawError.isNotBlank()) "خطای سرور ($code): $rawError" else "خطای سرور ($code)"
+                }
+                GenerationResult.Error(friendly)
+            }
         }
     }
 
@@ -126,11 +197,11 @@ class OpenAiCompatibleClient {
         val result = generateReply(
             config = config,
             messages = listOf(
-                "system" to "فقط کلمه «متصل» را برگردان.",
-                "user" to "تست اتصال"
+                "system" to "فقط کلمه متصل را بنویس.",
+                "user" to "تست"
             ),
             temperature = 0.0,
-            maxTokens = 16
+            maxTokens = 128
         )
         val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
         return when (result) {
@@ -148,43 +219,121 @@ class OpenAiCompatibleClient {
     }
 
     internal fun buildChatCompletionsUrl(config: AssistantConfig): String? {
-        val raw = config.baseUrl.trim().trimEnd('/')
+        val raw = config.baseUrl
+            .replace("\n", "")
+            .replace("\r", "")
+            .trim()
+            .trimEnd('/')
         if (raw.isBlank()) return null
 
-        val parsed = raw.toHttpUrlOrNull() ?: return null
+        val withScheme = if (!raw.contains("://")) {
+            if (config.allowHttpLocal) "http://$raw" else "https://$raw"
+        } else {
+            raw
+        }
+
+        val parsed = withScheme.toHttpUrlOrNull() ?: return null
         val scheme = parsed.scheme.lowercase()
         if (scheme != "https" && !(scheme == "http" && config.allowHttpLocal)) {
             return null
         }
 
-        return if (raw.endsWith("/chat/completions", ignoreCase = true)) {
-            raw
-        } else {
-            "$raw/chat/completions"
+        return when {
+            withScheme.endsWith("/chat/completions", ignoreCase = true) -> withScheme
+            parsed.encodedPath.isBlank() || parsed.encodedPath == "/" -> "$withScheme/v1/chat/completions"
+            else -> "$withScheme/chat/completions"
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun extractAssistantText(rawJson: String): String? {
         return runCatching {
-            val map = mapAdapter.fromJson(rawJson) ?: return null
-            val choices = map["choices"] as? List<Map<String, Any?>> ?: return null
-            val first = choices.firstOrNull() ?: return null
-            val message = first["message"] as? Map<String, Any?> ?: return null
-            message["content"] as? String
+            val root = JSONObject(rawJson)
+
+            // 1) Standard OpenAI Chat Completions: choices[0].message.content
+            val choices = root.optJSONArray("choices")
+            if (choices != null && choices.length() > 0) {
+                val first = choices.optJSONObject(0)
+                if (first != null) {
+                    val message = first.optJSONObject("message")
+                    if (message != null) {
+                        val contentAny = message.opt("content")
+                        when (contentAny) {
+                            is String -> if (contentAny.isNotBlank()) return@runCatching contentAny
+                            is JSONArray -> {
+                                val sb = StringBuilder()
+                                for (i in 0 until contentAny.length()) {
+                                    val part = contentAny.optJSONObject(i)
+                                    val text = part?.optString("text").orEmpty()
+                                    if (text.isNotBlank()) {
+                                        if (sb.isNotEmpty()) sb.append('\n')
+                                        sb.append(text)
+                                    }
+                                }
+                                if (sb.isNotBlank()) return@runCatching sb.toString()
+                            }
+                        }
+                    }
+                    // Fallback: choices[0].text (legacy completions format)
+                    val textFallback = first.optString("text").orEmpty()
+                    if (textFallback.isNotBlank()) return@runCatching textFallback
+                }
+            }
+
+            // 2) Fallback: OpenAI Responses API output_text or output[0].content[0].text
+            val outputText = root.optString("output_text").orEmpty()
+            if (outputText.isNotBlank()) return@runCatching outputText
+
+            val outputArr = root.optJSONArray("output")
+            if (outputArr != null && outputArr.length() > 0) {
+                for (i in 0 until outputArr.length()) {
+                    val item = outputArr.optJSONObject(i) ?: continue
+                    val contentArr = item.optJSONArray("content") ?: continue
+                    for (j in 0 until contentArr.length()) {
+                        val part = contentArr.optJSONObject(j) ?: continue
+                        val txt = part.optString("text").orEmpty()
+                        if (txt.isNotBlank()) return@runCatching txt
+                    }
+                }
+            }
+
+            // 3) Fallback: Gemini native-ish candidate shape just in case
+            val candidates = root.optJSONArray("candidates")
+            if (candidates != null && candidates.length() > 0) {
+                val parts = candidates.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                if (parts != null && parts.length() > 0) {
+                    val txt = parts.optJSONObject(0)?.optString("text").orEmpty()
+                    if (txt.isNotBlank()) return@runCatching txt
+                }
+            }
+
+            null
         }.getOrNull()
     }
 
-    @Suppress("UNCHECKED_CAST")
+    private fun cleanModelOutput(raw: String): String {
+        return raw
+            .replace(THINK_BLOCK_REGEX, "")
+            .trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("«", "»")
+            .trim()
+    }
+
     private fun extractErrorMessage(rawJson: String): String {
         return runCatching {
-            val map = mapAdapter.fromJson(rawJson) ?: return ""
-            val errorObj = map["error"] as? Map<String, Any?>
-            (errorObj?.get("message") as? String)?.take(120).orEmpty()
+            val root = JSONObject(rawJson)
+            val errObj = root.optJSONObject("error")
+            val msg = errObj?.optString("message").orEmpty()
+                .ifBlank { root.optString("message").orEmpty() }
+                .ifBlank { root.optString("detail").orEmpty() }
+            msg.replace("\n", " ").trim().take(120)
         }.getOrDefault("")
     }
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
     }
 }

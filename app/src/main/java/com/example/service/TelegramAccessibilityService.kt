@@ -46,13 +46,16 @@ class TelegramAccessibilityService : AccessibilityService() {
         ConversationStateHolder.setAccessibilityConnected(true)
 
         serviceInfo = serviceInfo?.apply {
-            packageNames = registry.allSupportedPackages().toTypedArray()
+            // Keep packageNames null so we immediately know when the user leaves Telegram
+            // and can hide the floating dock outside active chats. Non-messenger windows are
+            // never inspected or read.
+            packageNames = null
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                 AccessibilityEvent.TYPE_VIEW_SCROLLED or
                 AccessibilityEvent.TYPE_VIEW_FOCUSED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            notificationTimeout = 150L
+            notificationTimeout = 120L
             flags = flags or
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -62,23 +65,50 @@ class TelegramAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (!ConversationStateHolder.isAssistantActive.value) return
+        if (!ConversationStateHolder.isAssistantActive.value) {
+            ConversationStateHolder.setInDirectChatScreen(false)
+            return
+        }
 
-        val pkg = event.packageName?.toString() ?: return
-        val adapter = registry.findAdapter(pkg) ?: return
-        lastPackageName = pkg
+        val pkg = event.packageName?.toString().orEmpty()
+        if (pkg.isBlank()) return
+
+        // Ignore soft keyboards & transient system dialogs so typing inside Telegram never hides the dock
+        if (isIgnoredTransientPackage(pkg)) return
 
         val eventType = event.eventType
+
+        // If user switched to Replio or any non-messenger app, hide the floating dock immediately
+        // without inspecting that window's content.
+        val adapter = registry.findAdapter(pkg)
+        if (adapter == null) {
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                if (pkg == packageName) {
+                    // Opening MainActivity hides the dock; overlay windows won't fire TYPE_WINDOW_STATE_CHANGED
+                    val cls = event.className?.toString().orEmpty()
+                    if (cls.contains("MainActivity", ignoreCase = true)) {
+                        debounceJob?.cancel()
+                        ConversationStateHolder.setInDirectChatScreen(false)
+                    }
+                } else {
+                    debounceJob?.cancel()
+                    ConversationStateHolder.setInDirectChatScreen(false)
+                }
+            }
+            return
+        }
+
+        lastPackageName = pkg
+
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             lastSignature = ""
         }
 
         val userDebounce = repository.getCurrentConfig().debounceMs.coerceIn(500L, 5000L)
-        // Capture locally quickly on entering a chat or scrolling so intermediate messages are saved
         val captureDelayMs = when (eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 280L
-            AccessibilityEvent.TYPE_VIEW_SCROLLED -> 360L
-            else -> minOf(userDebounce, 750L)
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 180L
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> 300L
+            else -> minOf(userDebounce, 650L)
         }
 
         debounceJob?.cancel()
@@ -88,12 +118,29 @@ class TelegramAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isIgnoredTransientPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower.contains("inputmethod") ||
+            lower.contains("gboard") ||
+            lower.contains("swiftkey") ||
+            lower.contains("honeyboard") ||
+            lower.contains("keyboard") ||
+            lower.contains("touchpal") ||
+            lower.contains("fleksy") ||
+            lower == "com.android.systemui"
+    }
+
     private suspend fun processActiveWindow(
         packageName: String,
         adapter: com.example.messenger.MessengerAdapter,
         forceRefresh: Boolean
     ): ConversationSnapshot? {
-        val root = findTargetMessengerRoot() ?: return null
+        val root = findTargetMessengerRoot()
+        if (root == null) {
+            ConversationStateHolder.setInDirectChatScreen(false)
+            return null
+        }
+
         val config = repository.getCurrentConfig()
         val widthPx = resources.displayMetrics.widthPixels
         val heightPx = resources.displayMetrics.heightPixels
@@ -104,9 +151,20 @@ class TelegramAccessibilityService : AccessibilityService() {
                 packageName = packageName,
                 screenWidthPx = widthPx,
                 screenHeightPx = heightPx,
-                maxMessages = maxOf(config.contextWindowSize, 24)
+                maxMessages = maxOf(config.contextWindowSize, 28)
             )
-        }.getOrNull() ?: return null
+        }.getOrNull()
+
+        // Strictly allow floating dock ONLY inside verified non-channel chats
+        val isRealDirectOrGroupChat = snapshot != null &&
+            !snapshot.isChannel &&
+            snapshot.isHeaderVerified
+
+        ConversationStateHolder.setInDirectChatScreen(isRealDirectOrGroupChat)
+
+        if (snapshot == null || snapshot.isChannel) {
+            return null
+        }
 
         val isChanged = snapshot.signature != lastSignature
         if (!isChanged && !forceRefresh) {
@@ -116,8 +174,7 @@ class TelegramAccessibilityService : AccessibilityService() {
 
         ConversationStateHolder.publishSnapshot(snapshot)
 
-        // Strictly save messages locally ONLY when header + composer are verified inside a real chat.
-        // Duplicate messages are rejected deterministically by SHA-256 unique index in Room.
+        // Strictly save messages locally ONLY when header + composer are verified inside a real non-channel chat
         if (snapshot.isHeaderVerified && snapshot.messages.isNotEmpty()) {
             repository.persistObservedMessages(snapshot)
         }
@@ -144,9 +201,9 @@ class TelegramAccessibilityService : AccessibilityService() {
      * Performs an immediate lightweight window read right before generating or reviewing text.
      */
     suspend fun refreshSnapshotNow(): ConversationSnapshot? {
-        val root = findTargetMessengerRoot() ?: return ConversationStateHolder.activeSnapshot.value
+        val root = findTargetMessengerRoot() ?: return ConversationStateHolder.activeSnapshot.value?.takeIf { !it.isChannel }
         val pkg = root.packageName?.toString() ?: lastPackageName
-        val adapter = registry.findAdapter(pkg) ?: return ConversationStateHolder.activeSnapshot.value
+        val adapter = registry.findAdapter(pkg) ?: return ConversationStateHolder.activeSnapshot.value?.takeIf { !it.isChannel }
         return processActiveWindow(pkg, adapter, forceRefresh = true)
     }
 
@@ -192,7 +249,9 @@ class TelegramAccessibilityService : AccessibilityService() {
             return primary
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            for (window in windows) {
+            val candidateWindows = windows.orEmpty()
+                .sortedByDescending { it.layer }
+            for (window in candidateWindows) {
                 val root = window.root ?: continue
                 if (registry.findAdapter(root.packageName?.toString()) != null) {
                     return root

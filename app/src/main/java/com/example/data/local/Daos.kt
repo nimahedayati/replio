@@ -52,7 +52,7 @@ interface ChatMessageDao {
     @Query(
         "SELECT * FROM chat_messages " +
             "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
-            "ORDER BY sequenceOrder ASC, id ASC"
+            "ORDER BY messageTimestampMillis ASC, sequenceOrder ASC, id ASC"
     )
     fun observeMessages(contactKey: String, messengerId: String): Flow<List<ChatMessageEntity>>
 
@@ -66,7 +66,7 @@ interface ChatMessageDao {
     @Query(
         "SELECT * FROM chat_messages " +
             "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
-            "ORDER BY sequenceOrder ASC, id ASC"
+            "ORDER BY messageTimestampMillis ASC, sequenceOrder ASC, id ASC"
     )
     suspend fun getMessages(contactKey: String, messengerId: String): List<ChatMessageEntity>
 
@@ -74,8 +74,8 @@ interface ChatMessageDao {
         "SELECT * FROM (" +
             "SELECT * FROM chat_messages " +
             "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
-            "ORDER BY sequenceOrder DESC, id DESC LIMIT :limit" +
-            ") ORDER BY sequenceOrder ASC, id ASC"
+            "ORDER BY messageTimestampMillis DESC, sequenceOrder DESC, id DESC LIMIT :limit" +
+            ") ORDER BY messageTimestampMillis ASC, sequenceOrder ASC, id ASC"
     )
     suspend fun getRecentMessages(
         contactKey: String,
