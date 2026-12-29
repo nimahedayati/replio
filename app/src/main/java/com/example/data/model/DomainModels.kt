@@ -12,6 +12,8 @@ data class ChatMessage(
 
 /**
  * Represents a normalized conversation snapshot produced by any MessengerAdapter.
+ * Contacts are unified across apps by normalized display name while message history
+ * is partitioned separately per messengerId (e.g., telegram, sms).
  */
 data class ConversationSnapshot(
     val messengerId: String,
@@ -29,7 +31,29 @@ data class ConversationSnapshot(
         get() = messages.lastOrNull { !it.isOutgoing }
 
     val contactKey: String
-        get() = "${messengerId}:${contactName.trim().lowercase()}"
+        get() = MessengerApps.normalizeContactKey(contactName)
+}
+
+object MessengerApps {
+    const val TELEGRAM = "telegram"
+    const val SMS = "sms"
+    const val WHATSAPP = "whatsapp"
+
+    fun normalizeContactKey(displayName: String): String {
+        val normalized = displayName
+            .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+        return "contact:$normalized"
+    }
+
+    fun labelFa(messengerId: String): String = when (messengerId.trim().lowercase()) {
+        TELEGRAM -> "تلگرام"
+        SMS -> "پیامک"
+        WHATSAPP -> "واتساپ"
+        else -> messengerId
+    }
 }
 
 enum class ReplyTone(val id: String, val labelFa: String, val promptHint: String) {

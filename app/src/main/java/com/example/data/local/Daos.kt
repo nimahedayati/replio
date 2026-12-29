@@ -48,6 +48,62 @@ interface ContactMemoryDao {
 }
 
 @Dao
+interface ChatMessageDao {
+    @Query(
+        "SELECT * FROM chat_messages " +
+            "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
+            "ORDER BY sequenceOrder ASC, id ASC"
+    )
+    fun observeMessages(contactKey: String, messengerId: String): Flow<List<ChatMessageEntity>>
+
+    @Query(
+        "SELECT contactKey, messengerId, COUNT(*) AS count " +
+            "FROM chat_messages " +
+            "GROUP BY contactKey, messengerId"
+    )
+    fun observeAllCounts(): Flow<List<ContactMessageCount>>
+
+    @Query(
+        "SELECT * FROM chat_messages " +
+            "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
+            "ORDER BY sequenceOrder ASC, id ASC"
+    )
+    suspend fun getMessages(contactKey: String, messengerId: String): List<ChatMessageEntity>
+
+    @Query(
+        "SELECT * FROM (" +
+            "SELECT * FROM chat_messages " +
+            "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
+            "ORDER BY sequenceOrder DESC, id DESC LIMIT :limit" +
+            ") ORDER BY sequenceOrder ASC, id ASC"
+    )
+    suspend fun getRecentMessages(
+        contactKey: String,
+        messengerId: String,
+        limit: Int
+    ): List<ChatMessageEntity>
+
+    @Query(
+        "SELECT COUNT(*) FROM chat_messages WHERE contactKey = :contactKey"
+    )
+    suspend fun countAllForContact(contactKey: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(messages: List<ChatMessageEntity>): List<Long>
+
+    @Query(
+        "DELETE FROM chat_messages WHERE contactKey = :contactKey AND messengerId = :messengerId"
+    )
+    suspend fun deleteForContactAndApp(contactKey: String, messengerId: String)
+
+    @Query("DELETE FROM chat_messages WHERE contactKey = :contactKey")
+    suspend fun deleteAllForContact(contactKey: String)
+
+    @Query("DELETE FROM chat_messages")
+    suspend fun clearAll()
+}
+
+@Dao
 interface DraftHistoryDao {
     @Query("SELECT * FROM draft_history ORDER BY createdAtMillis DESC LIMIT 50")
     fun observeRecent(): Flow<List<DraftHistoryEntity>>

@@ -59,6 +59,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.ui.screens.ContactHistoryScreen
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.PersonaScreen
@@ -82,10 +83,12 @@ private enum class NegarTab(
 fun NegarApp(viewModel: MainViewModel) {
     var currentTab by rememberSaveable { mutableStateOf(NegarTab.HOME) }
     var showSandbox by remember { mutableStateOf(false) }
+    var selectedHistoryContactKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     val config by viewModel.config.collectAsStateWithLifecycle()
     val persona by viewModel.persona.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val messageCountsByContact by viewModel.messageCountsByContact.collectAsStateWithLifecycle()
     val recentDrafts by viewModel.recentDrafts.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val isAssistantActive by viewModel.isAssistantActive.collectAsStateWithLifecycle()
@@ -196,13 +199,30 @@ fun NegarApp(viewModel: MainViewModel) {
                             }
                         )
 
-                        NegarTab.CONTACTS -> ContactsScreen(
-                            contacts = contacts,
-                            onSaveContact = viewModel::saveContact,
-                            onToggleEnabled = viewModel::toggleContactEnabled,
-                            onDeleteContact = viewModel::deleteContact,
-                            onClearUnannotated = viewModel::clearUnannotatedContacts
-                        )
+                        NegarTab.CONTACTS -> {
+                            val selectedContact = selectedHistoryContactKey?.let { key ->
+                                contacts.firstOrNull { it.contactKey == key }
+                            }
+                            if (selectedContact != null) {
+                                ContactHistoryScreen(
+                                    contact = selectedContact,
+                                    appCounts = messageCountsByContact[selectedContact.contactKey].orEmpty(),
+                                    observeMessages = viewModel::observeMessagesForContact,
+                                    onClearAppHistory = viewModel::clearHistoryForContactAndApp,
+                                    onBack = { selectedHistoryContactKey = null }
+                                )
+                            } else {
+                                ContactsScreen(
+                                    contacts = contacts,
+                                    messageCountsByContact = messageCountsByContact,
+                                    onOpenHistory = { selectedHistoryContactKey = it.contactKey },
+                                    onSaveContact = viewModel::saveContact,
+                                    onToggleEnabled = viewModel::toggleContactEnabled,
+                                    onDeleteContact = viewModel::deleteContact,
+                                    onClearUnannotated = viewModel::clearUnannotatedContacts
+                                )
+                            }
+                        }
 
                         NegarTab.SETTINGS -> SettingsScreen(
                             config = config,

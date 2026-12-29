@@ -4,76 +4,68 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_overlay_banner"
-    android:elevation="14dp"
+    android:elevation="12dp"
+    android:gravity="center_vertical"
     android:layoutDirection="rtl"
-    android:orientation="vertical"
-    android:paddingHorizontal="14dp"
-    android:paddingVertical="11dp"
+    android:orientation="horizontal"
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="8dp"
     android:visibility="gone">
 
-    <!-- Main Row: Tappable text area + Dismiss X -->
+    <!-- Invisible start spacer mirrors the close button so text stays visually dead-center -->
+    <View
+        android:layout_width="28dp"
+        android:layout_height="1dp" />
+
     <LinearLayout
-        android:layout_width="match_parent"
+        android:id="@+id/banner_content_area"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:gravity="top"
-        android:orientation="horizontal">
+        android:layout_weight="1"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingHorizontal="4dp">
 
-        <LinearLayout
-            android:id="@+id/banner_content_area"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:clickable="true"
-            android:focusable="true"
-            android:orientation="vertical">
-
-            <!-- Tiny label / verdict feedback -->
-            <TextView
-                android:id="@+id/tv_banner_feedback"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="4dp"
-                android:fontFamily="@font/estedad_medium"
-                android:lineSpacingExtra="2dp"
-                android:textColor="#F59E0B"
-                android:textSize="11.5sp"
-                android:visibility="gone" />
-
-            <!-- Main generated or improved text -->
-            <TextView
-                android:id="@+id/tv_banner_text"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:fontFamily="@font/estedad_regular"
-                android:lineSpacingExtra="3dp"
-                android:maxLines="6"
-                android:textColor="#F3F4F6"
-                android:textSize="13.5sp" />
-
-            <TextView
-                android:id="@+id/tv_banner_hint"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:fontFamily="@font/estedad_regular"
-                android:text="برای قرار دادن در کادر تایپ لمس کنید"
-                android:textColor="#6B7280"
-                android:textSize="10.5sp" />
-        </LinearLayout>
-
+        <!-- Compact centered verdict note (shown only on Improve Draft warnings/notes) -->
         <TextView
-            android:id="@+id/btn_banner_close"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:clickable="true"
-            android:contentDescription="@string/cd_close_panel"
-            android:focusable="true"
+            android:id="@+id/tv_banner_feedback"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="3dp"
+            android:ellipsize="end"
+            android:fontFamily="@font/estedad_medium"
             android:gravity="center"
-            android:text="×"
-            android:textColor="#9CA3AF"
-            android:textSize="20sp" />
+            android:maxLines="2"
+            android:textColor="#F59E0B"
+            android:textSize="10.5sp"
+            android:visibility="gone" />
+
+        <!-- Clean centered generated or improved text -->
+        <TextView
+            android:id="@+id/tv_banner_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="@font/estedad_regular"
+            android:gravity="center"
+            android:lineSpacingExtra="2dp"
+            android:maxLines="4"
+            android:textColor="#F5F7FA"
+            android:textSize="12.5sp" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/btn_banner_close"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:clickable="true"
+        android:contentDescription="@string/cd_close_panel"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="×"
+        android:textColor="#8E96A4"
+        android:textSize="18sp" />
 
 </LinearLayout>

@@ -68,10 +68,22 @@ class TelegramAccessibilityService : AccessibilityService() {
         val adapter = registry.findAdapter(pkg) ?: return
         lastPackageName = pkg
 
-        val debounceMs = repository.getCurrentConfig().debounceMs.coerceIn(500L, 5000L)
+        val eventType = event.eventType
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            lastSignature = ""
+        }
+
+        val userDebounce = repository.getCurrentConfig().debounceMs.coerceIn(500L, 5000L)
+        // Capture locally quickly on entering a chat or scrolling so intermediate messages are saved
+        val captureDelayMs = when (eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 280L
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> 360L
+            else -> minOf(userDebounce, 750L)
+        }
+
         debounceJob?.cancel()
         debounceJob = serviceScope.launch {
-            delay(debounceMs)
+            delay(captureDelayMs)
             processActiveWindow(pkg, adapter, forceRefresh = false)
         }
     }
@@ -92,7 +104,7 @@ class TelegramAccessibilityService : AccessibilityService() {
                 packageName = packageName,
                 screenWidthPx = widthPx,
                 screenHeightPx = heightPx,
-                maxMessages = config.contextWindowSize
+                maxMessages = maxOf(config.contextWindowSize, 24)
             )
         }.getOrNull() ?: return null
 
@@ -104,9 +116,10 @@ class TelegramAccessibilityService : AccessibilityService() {
 
         ConversationStateHolder.publishSnapshot(snapshot)
 
-        // Only update already-known contacts silently; never auto-insert random scroll headers!
-        if (snapshot.isHeaderVerified) {
-            repository.recordObservedContact(snapshot, allowCreate = false)
+        // Strictly save messages locally ONLY when header + composer are verified inside a real chat.
+        // Duplicate messages are rejected deterministically by SHA-256 unique index in Room.
+        if (snapshot.isHeaderVerified && snapshot.messages.isNotEmpty()) {
+            repository.persistObservedMessages(snapshot)
         }
 
         if (!forceRefresh && isChanged && config.autoGenerateOnNewMessage &&
@@ -114,6 +127,7 @@ class TelegramAccessibilityService : AccessibilityService() {
         ) {
             autoGenJob?.cancel()
             autoGenJob = serviceScope.launch {
+                delay(config.debounceMs.coerceIn(600L, 5000L))
                 if (ConversationStateHolder.isGenerating.value) return@launch
                 ConversationStateHolder.setGenerating(true)
                 when (val result = repository.generateReplyForSnapshot(snapshot)) {

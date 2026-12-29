@@ -16,12 +16,15 @@ import com.example.data.model.DraftReviewResult
 import com.example.data.model.GenerationResult
 import com.example.service.ConversationStateHolder
 import com.example.util.SystemPermissionsHelper
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.example.data.local.ChatMessageEntity
 
 data class PermissionStatus(
     val overlayGranted: Boolean = false,
@@ -59,6 +62,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
+
+    val messageCountsByContact: StateFlow<Map<String, Map<String, Int>>> =
+        repository.messageCountsFlow
+            .map { rows ->
+                rows.groupBy { it.contactKey }
+                    .mapValues { (_, list) -> list.associate { it.messengerId to it.count } }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyMap()
+            )
+
+    fun observeMessagesForContact(contactKey: String, messengerId: String): Flow<List<ChatMessageEntity>> {
+        return repository.observeMessagesForContact(contactKey, messengerId)
+    }
 
     val recentDrafts: StateFlow<List<DraftHistoryEntity>> = repository.recentDraftsFlow.stateIn(
         scope = viewModelScope,
@@ -135,7 +154,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteContact(contact: ContactMemoryEntity) {
         viewModelScope.launch {
             repository.deleteContact(contact)
-            _snackbarMessage.value = "مخاطب حذف شد"
+            _snackbarMessage.value = "مخاطب و تاریخچه‌اش حذف شد"
+        }
+    }
+
+    fun clearHistoryForContactAndApp(contactKey: String, messengerId: String) {
+        viewModelScope.launch {
+            repository.clearHistoryForContactAndApp(contactKey, messengerId)
+            _snackbarMessage.value = "تاریخچه این برنامه پاک شد"
         }
     }
 

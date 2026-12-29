@@ -59,9 +59,15 @@ import com.example.ui.components.EmptyStateBox
 import com.example.ui.components.InitialAvatar
 import com.example.ui.components.MinimalToggleChip
 
+import androidx.compose.foundation.clickable
+import com.example.data.model.MessengerApps
+import androidx.compose.material.icons.rounded.History
+
 @Composable
 fun ContactsScreen(
     contacts: List<ContactMemoryEntity>,
+    messageCountsByContact: Map<String, Map<String, Int>>,
+    onOpenHistory: (ContactMemoryEntity) -> Unit,
     onSaveContact: (ContactMemoryEntity) -> Unit,
     onToggleEnabled: (ContactMemoryEntity) -> Unit,
     onDeleteContact: (ContactMemoryEntity) -> Unit,
@@ -110,7 +116,7 @@ fun ContactsScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "مخاطبان تأییدشده هنگام تولید یا بررسی پاسخ اینجا ذخیره می‌شوند.",
+                            text = "هر مخاطب یک‌بار ذخیره می‌شود، ولی تاریخچه پیام‌ها برای هر برنامه جداست. برای دیدن پیام‌ها روی مخاطب بزنید.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -170,6 +176,8 @@ fun ContactsScreen(
                 items(filtered, key = { it.contactKey }) { contact ->
                     ContactMemoryCard(
                         contact = contact,
+                        appCounts = messageCountsByContact[contact.contactKey].orEmpty(),
+                        onOpenHistory = { onOpenHistory(contact) },
                         onToggleEnabled = { onToggleEnabled(contact) },
                         onEdit = { editingContact = contact },
                         onDelete = { onDeleteContact(contact) }
@@ -243,16 +251,20 @@ fun ContactsScreen(
 @Composable
 private fun ContactMemoryCard(
     contact: ContactMemoryEntity,
+    appCounts: Map<String, Int>,
+    onOpenHistory: () -> Unit,
     onToggleEnabled: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val relation = ContactRelation.fromId(contact.relationId)
     val toneLabel = contact.customToneId?.let { ReplyTone.fromId(it).labelFa }
+    val totalHistory = appCounts.values.sum()
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onOpenHistory)
             .testTag("contact_card_${contact.contactKey}"),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -330,26 +342,63 @@ private fun ContactMemoryCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onEdit) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = stringResource(R.string.cd_edit_contact),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (appCounts.isNotEmpty()) {
+                        appCounts.entries.sortedBy { it.key }.forEach { (appId, count) ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                Text(
+                                    text = "${MessengerApps.labelFa(appId)} · $count",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = if (totalHistory == 0) "تاریخچه خالی" else "$totalHistory پیام",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = stringResource(R.string.cd_delete_contact),
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenHistory) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = "مشاهده تاریخچه پیام‌ها",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(onClick = onEdit) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = stringResource(R.string.cd_edit_contact),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(R.string.cd_delete_contact),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -448,7 +497,7 @@ private fun ContactEditorDialog(
                 onClick = {
                     val trimmed = name.trim()
                     if (trimmed.isNotBlank()) {
-                        val key = initial?.contactKey ?: "telegram:${trimmed.lowercase()}"
+                        val key = com.example.data.model.MessengerApps.normalizeContactKey(trimmed)
                         onSave(
                             (initial ?: ContactMemoryEntity(contactKey = key, displayName = trimmed)).copy(
                                 contactKey = key,

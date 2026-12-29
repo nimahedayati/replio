@@ -18,6 +18,7 @@ object PromptBuilder {
         persona: PersonaEntity,
         contact: ContactMemoryEntity?,
         contactDisplayName: String,
+        messengerNameFa: String = "تلگرام",
         isGroupChat: Boolean,
         recentMessages: List<ChatMessage>,
         previousDraft: String? = null,
@@ -40,7 +41,8 @@ object PromptBuilder {
             appendLine("تو دستیار هوشمند نوشتن پاسخ پیام هستی که دقیقاً به جای کاربر و با سبک نوشتاری واقعی او پاسخ را پیش‌نویس می‌کنی.")
             appendLine("قوانین قطعی:")
             appendLine("1) فقط متن نهایی پیام آماده ارسال را برگردان — بدون نقل‌قول، بدون عنوان، بدون توضیح اضافه و بدون پیشوند.")
-            appendLine("2) پیام باید طبیعی، انسانی و قابل ارسال مستقیم در تلگرام باشد.")
+            appendLine("2) پیام باید طبیعی، انسانی و قابل ارسال مستقیم در $messengerNameFa باشد.")
+            appendLine("2.5) حتماً کل تاریخچه مکالمه زیر را بخوان و دقیقاً متناسب با موضوع گفتگو و آخرین پیام پاسخ بده — هرگز پیام بی‌ربط، کلیشه‌ای یا حدسی ننویس.")
             appendLine("3) لحن: ${tone.labelFa} (${tone.promptHint}).")
             appendLine("4) طول پیام: ${length.labelFa} (${length.promptHint}).")
             appendLine("5) زبان: ${language.promptHint}.")
@@ -102,7 +104,7 @@ object PromptBuilder {
                 appendLine("دستور ویژه برای نوشتن پاسخ: $refineInstruction")
                 appendLine("لطفاً بهترین پاسخ کوتاه و طبیعی را بنویس.")
             } else {
-                appendLine("بر اساس آخرین پیام(های) مخاطب و سبک نوشتاری من، یک پاسخ طبیعی و دقیق بنویس.")
+                appendLine("بر اساس تاریخچه کامل بالا، موضوع واقعی گفتگو و آخرین پیام(های) مخاطب، یک پاسخ دقیق، مرتبط و طبیعی بنویس.")
             }
         }
 
@@ -120,6 +122,7 @@ object PromptBuilder {
         persona: PersonaEntity,
         contact: ContactMemoryEntity?,
         contactDisplayName: String,
+        messengerNameFa: String = "تلگرام",
         isGroupChat: Boolean,
         recentMessages: List<ChatMessage>,
         userDraft: String,
@@ -130,7 +133,7 @@ object PromptBuilder {
         val language = LanguagePreference.fromId(persona.languagePrefId)
 
         val systemPrompt = buildString {
-            appendLine("تو یک مشاور هوشمند، دلسوز و صادق برای بررسی و بهبود متن پیام‌ها قبل از ارسال در تلگرام هستی.")
+            appendLine("تو یک مشاور هوشمند، دلسوز و صادق برای بررسی و بهبود متن پیام‌ها قبل از ارسال در $messengerNameFa هستی.")
             if (customImprovePrompt.isNotBlank()) {
                 appendLine("هدف و دستور اختصاصی کاربر از «بهبود متن» (اولویت اول):")
                 appendLine(customImprovePrompt.trim())

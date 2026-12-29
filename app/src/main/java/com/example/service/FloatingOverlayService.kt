@@ -154,9 +154,9 @@ class FloatingOverlayService : Service() {
         bannerView = view
 
         val screenWidth = resources.displayMetrics.widthPixels
-        val bannerWidth = (screenWidth - dp(24)).coerceAtLeast(dp(240))
-        // Position right beneath Telegram's profile/header bar
-        val topOffset = (resources.displayMetrics.heightPixels * 0.115f).toInt().coerceIn(dp(86), dp(138))
+        val bannerWidth = (screenWidth - dp(48)).coerceIn(dp(220), dp(340))
+        // Position cleanly beneath Telegram's profile/header bar
+        val topOffset = (resources.displayMetrics.heightPixels * 0.112f).toInt().coerceIn(dp(84), dp(132))
 
         val params = WindowManager.LayoutParams(
             bannerWidth,
@@ -214,7 +214,7 @@ class FloatingOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidth - dp(62)
+            x = screenWidth - dp(52)
             y = (resources.displayMetrics.heightPixels * 0.42f).toInt()
         }
         dockParams = params
@@ -277,8 +277,8 @@ class FloatingOverlayService : Service() {
                             } else {
                                 // Snap connected dock cleanly to nearest edge
                                 val mid = metrics.widthPixels / 2
-                                params.x = if (params.x + dp(27) >= mid) {
-                                    metrics.widthPixels - dp(60)
+                                params.x = if (params.x + dp(22) >= mid) {
+                                    metrics.widthPixels - dp(50)
                                 } else {
                                     dp(6)
                                 }
@@ -423,14 +423,13 @@ class FloatingOverlayService : Service() {
 
         val fbTv = v.findViewById<TextView>(R.id.tv_banner_feedback)
         val textTv = v.findViewById<TextView>(R.id.tv_banner_text)
-        val hintTv = v.findViewById<TextView>(R.id.tv_banner_hint)
 
-        if (feedback == null) {
+        if (feedback == null || feedback.verdict == DraftReviewVerdict.GOOD) {
             fbTv.visibility = View.GONE
         } else {
             val (prefix, hexColor) = when (feedback.verdict) {
                 DraftReviewVerdict.CAUTION -> "⚠ " to "#F59E0B"
-                DraftReviewVerdict.GOOD -> "✓ " to "#10B981"
+                DraftReviewVerdict.GOOD -> "" to "#10B981"
                 DraftReviewVerdict.IMPROVE -> "✦ " to "#93C5FD"
             }
             fbTv.text = "$prefix${feedback.messageFa}"
@@ -439,14 +438,13 @@ class FloatingOverlayService : Service() {
         }
 
         textTv.text = text
-        textTv.setTextColor(Color.parseColor("#F3F4F6"))
-        hintTv.visibility = View.VISIBLE
+        textTv.setTextColor(Color.parseColor("#F5F7FA"))
 
         if (v.visibility != View.VISIBLE) {
             v.alpha = 0f
-            v.translationY = -dp(20).toFloat()
+            v.translationY = -dp(16).toFloat()
             v.visibility = View.VISIBLE
-            v.animate().alpha(1f).translationY(0f).setDuration(180).start()
+            v.animate().alpha(1f).translationY(0f).setDuration(170).start()
         }
     }
 
@@ -456,18 +454,16 @@ class FloatingOverlayService : Service() {
 
         val fbTv = v.findViewById<TextView>(R.id.tv_banner_feedback)
         val textTv = v.findViewById<TextView>(R.id.tv_banner_text)
-        val hintTv = v.findViewById<TextView>(R.id.tv_banner_hint)
 
         fbTv.visibility = View.GONE
         textTv.text = errorMessage
         textTv.setTextColor(Color.parseColor("#FDA4AF"))
-        hintTv.visibility = View.GONE
 
         if (v.visibility != View.VISIBLE) {
             v.alpha = 0f
-            v.translationY = -dp(20).toFloat()
+            v.translationY = -dp(16).toFloat()
             v.visibility = View.VISIBLE
-            v.animate().alpha(1f).translationY(0f).setDuration(180).start()
+            v.animate().alpha(1f).translationY(0f).setDuration(170).start()
         }
     }
 

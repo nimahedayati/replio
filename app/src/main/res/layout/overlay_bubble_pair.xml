@@ -1,35 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/dock_root"
-    android:layout_width="54dp"
+    android:layout_width="44dp"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_overlay_dock"
-    android:elevation="10dp"
+    android:elevation="8dp"
     android:gravity="center_horizontal"
     android:orientation="vertical"
-    android:paddingVertical="5dp">
+    android:paddingVertical="3dp">
 
     <!-- Top button: Generate Reply -->
     <FrameLayout
         android:id="@+id/btn_bubble_generate"
-        android:layout_width="46dp"
-        android:layout_height="46dp"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
         android:clickable="true"
         android:contentDescription="تولید پاسخ"
         android:focusable="true">
 
         <ImageView
             android:id="@+id/icon_bubble_generate"
-            android:layout_width="22dp"
-            android:layout_height="22dp"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
             android:layout_gravity="center"
             android:contentDescription="تولید پاسخ"
             android:src="@drawable/ic_overlay_spark" />
 
         <ProgressBar
             android:id="@+id/progress_bubble_generate"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
+            android:layout_width="17dp"
+            android:layout_height="17dp"
             android:layout_gravity="center"
             android:indeterminateTint="#2DD4BF"
             android:visibility="gone" />
@@ -37,32 +37,32 @@
 
     <!-- Subtle hairline divider connecting both buttons -->
     <View
-        android:layout_width="26dp"
-        android:layout_height="1dp"
-        android:layout_marginVertical="2dp"
-        android:background="#2A323E" />
+        android:layout_width="20dp"
+        android:layout_height="0.75dp"
+        android:layout_marginVertical="1dp"
+        android:background="#2FFFFFFF" />
 
     <!-- Bottom button: Improve My Draft -->
     <FrameLayout
         android:id="@+id/btn_bubble_improve"
-        android:layout_width="46dp"
-        android:layout_height="46dp"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
         android:clickable="true"
         android:contentDescription="بهبود متن من"
         android:focusable="true">
 
         <ImageView
             android:id="@+id/icon_bubble_improve"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
+            android:layout_width="17dp"
+            android:layout_height="17dp"
             android:layout_gravity="center"
             android:contentDescription="بهبود متن من"
             android:src="@drawable/ic_overlay_improve" />
 
         <ProgressBar
             android:id="@+id/progress_bubble_improve"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
+            android:layout_width="17dp"
+            android:layout_height="17dp"
             android:layout_gravity="center"
             android:indeterminateTint="#2DD4BF"
             android:visibility="gone" />

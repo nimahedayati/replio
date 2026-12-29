@@ -21,6 +21,7 @@ class AppContainer(context: Context) {
     val repository: AssistantRepository = AssistantRepository(
         personaDao = database.personaDao(),
         contactDao = database.contactMemoryDao(),
+        chatMessageDao = database.chatMessageDao(),
         historyDao = database.draftHistoryDao(),
         configStore = configStore,
         apiClient = apiClient

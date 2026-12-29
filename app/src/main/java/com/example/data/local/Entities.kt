@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "user_persona")
@@ -30,6 +31,32 @@ data class ContactMemoryEntity(
     val assistantEnabled: Boolean = true,
     val messageCountSeen: Int = 0,
     val lastSeenAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "chat_messages",
+    indices = [
+        Index(value = ["contactKey", "messengerId", "dedupHash"], unique = true),
+        Index(value = ["contactKey", "messengerId", "sequenceOrder"])
+    ]
+)
+data class ChatMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val contactKey: String,
+    val messengerId: String,
+    val dedupHash: String,
+    val text: String,
+    val isOutgoing: Boolean,
+    val senderName: String? = null,
+    val timestampHint: String? = null,
+    val sequenceOrder: Long,
+    val capturedAtMillis: Long = System.currentTimeMillis()
+)
+
+data class ContactMessageCount(
+    val contactKey: String,
+    val messengerId: String,
+    val count: Int
 )
 
 @Entity(tableName = "draft_history")

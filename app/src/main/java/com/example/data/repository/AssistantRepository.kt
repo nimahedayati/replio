@@ -1,18 +1,23 @@
 package com.example.data.repository
 
+import com.example.data.local.ChatMessageDao
+import com.example.data.local.ChatMessageEntity
 import com.example.data.local.ContactMemoryDao
 import com.example.data.local.ContactMemoryEntity
+import com.example.data.local.ContactMessageCount
 import com.example.data.local.DraftHistoryDao
 import com.example.data.local.DraftHistoryEntity
 import com.example.data.local.PersonaDao
 import com.example.data.local.PersonaEntity
 import com.example.data.local.SecureConfigStore
 import com.example.data.model.AssistantConfig
+import com.example.data.model.ChatMessage
 import com.example.data.model.ConnectionTestResult
 import com.example.data.model.ConversationSnapshot
 import com.example.data.model.DraftReviewResult
 import com.example.data.model.DraftReviewVerdict
 import com.example.data.model.GenerationResult
+import com.example.data.model.MessengerApps
 import com.example.data.model.ReplyTone
 import com.example.data.remote.OpenAiCompatibleClient
 import com.squareup.moshi.Moshi
@@ -21,14 +26,20 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.security.MessageDigest
 
 class AssistantRepository(
     private val personaDao: PersonaDao,
     private val contactDao: ContactMemoryDao,
+    private val chatMessageDao: ChatMessageDao,
     private val historyDao: DraftHistoryDao,
     private val configStore: SecureConfigStore,
     private val apiClient: OpenAiCompatibleClient
 ) {
+    private val messagePersistMutex = Mutex()
+
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val jsonMapAdapter = moshi.adapter<Map<String, Any?>>(
         Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
@@ -40,7 +51,13 @@ class AssistantRepository(
 
     val contactsFlow: Flow<List<ContactMemoryEntity>> = contactDao.observeAll()
 
+    val messageCountsFlow: Flow<List<ContactMessageCount>> = chatMessageDao.observeAllCounts()
+
     val recentDraftsFlow: Flow<List<DraftHistoryEntity>> = historyDao.observeRecent()
+
+    fun observeMessagesForContact(contactKey: String, messengerId: String): Flow<List<ChatMessageEntity>> {
+        return chatMessageDao.observeMessages(contactKey, messengerId)
+    }
 
     fun getCurrentConfig(): AssistantConfig = configStore.getCurrent()
 
@@ -55,11 +72,22 @@ class AssistantRepository(
     }
 
     suspend fun saveContact(contact: ContactMemoryEntity) {
-        contactDao.upsert(contact)
+        val unifiedKey = MessengerApps.normalizeContactKey(contact.displayName)
+        contactDao.upsert(contact.copy(contactKey = unifiedKey))
     }
 
     suspend fun deleteContact(contact: ContactMemoryEntity) {
+        chatMessageDao.deleteAllForContact(contact.contactKey)
         contactDao.delete(contact)
+    }
+
+    suspend fun clearHistoryForContactAndApp(contactKey: String, messengerId: String) {
+        chatMessageDao.deleteForContactAndApp(contactKey, messengerId)
+        val existing = contactDao.getByKey(contactKey)
+        if (existing != null) {
+            val remaining = chatMessageDao.countAllForContact(contactKey)
+            contactDao.upsert(existing.copy(messageCountSeen = remaining))
+        }
     }
 
     suspend fun clearUnannotatedContacts() {
@@ -67,13 +95,13 @@ class AssistantRepository(
     }
 
     suspend fun clearAllMemories() {
+        chatMessageDao.clearAll()
         contactDao.clearAll()
         historyDao.clearAll()
     }
 
     /**
-     * Updates an already-known contact silently, or records a new one only when explicitly
-     * requested (verified header + stable interaction) to prevent junk scroll entries.
+     * Updates or creates the unified contact record only when the header is strictly verified.
      */
     suspend fun recordObservedContact(
         snapshot: ConversationSnapshot,
@@ -83,12 +111,14 @@ class AssistantRepository(
         val cleanName = snapshot.contactName.trim()
         if (cleanName.length !in 2..42 || cleanName == "گفتگوی فعال تلگرام") return null
 
-        val existing = contactDao.getByKey(snapshot.contactKey)
-        val snippet = snapshot.latestIncomingMessage?.text?.take(140).orEmpty()
+        val unifiedKey = MessengerApps.normalizeContactKey(cleanName)
+        val existing = contactDao.getByKey(unifiedKey)
+        val snippet = snapshot.messages.lastOrNull()?.text?.take(140)
+            ?: snapshot.latestIncomingMessage?.text?.take(140).orEmpty()
         return if (existing == null) {
             if (!allowCreate) return null
             val created = ContactMemoryEntity(
-                contactKey = snapshot.contactKey,
+                contactKey = unifiedKey,
                 messengerId = snapshot.messengerId,
                 displayName = cleanName,
                 lastConversationSummary = snippet,
@@ -101,7 +131,6 @@ class AssistantRepository(
             val updated = existing.copy(
                 displayName = cleanName,
                 lastConversationSummary = if (snippet.isNotBlank()) snippet else existing.lastConversationSummary,
-                messageCountSeen = existing.messageCountSeen + 1,
                 lastSeenAtMillis = snapshot.capturedAtMillis
             )
             contactDao.upsert(updated)
@@ -109,14 +138,194 @@ class AssistantRepository(
         }
     }
 
-    suspend fun isBlockedByKeywords(snapshot: ConversationSnapshot, extraText: String = ""): Boolean {
+    /**
+     * Captures visible chat messages into local Room storage partitioned by (unified contactKey, messengerId).
+     * Uses SHA-256 deduplication + a UNIQUE DB index so duplicate messages are NEVER saved.
+     * Uses anchor-based sequence ordering so scrolling up inserts older messages BEFORE existing anchors.
+     */
+    suspend fun persistObservedMessages(snapshot: ConversationSnapshot): Int {
+        if (!snapshot.isHeaderVerified || snapshot.messages.isEmpty()) return 0
+        val cleanName = snapshot.contactName.trim()
+        if (cleanName.length !in 2..42 || cleanName == "گفتگوی فعال تلگرام") return 0
+
+        return messagePersistMutex.withLock {
+            val unifiedKey = MessengerApps.normalizeContactKey(cleanName)
+            val messengerId = snapshot.messengerId.trim().lowercase()
+
+            // Ensure unified contact exists before attaching messages
+            recordObservedContact(snapshot, allowCreate = true)
+
+            val existing = chatMessageDao.getMessages(unifiedKey, messengerId)
+            val existingByHash = existing.associateBy { it.dedupHash }
+            var maxOrder = existing.maxOfOrNull { it.sequenceOrder } ?: (System.currentTimeMillis() * 100L)
+
+            // Deduplicate within the incoming visible batch itself (preserving top-to-bottom order)
+            val seenInBatch = LinkedHashMap<String, ChatMessage>()
+            for (msg in snapshot.messages) {
+                val cleanedText = msg.text.trim()
+                if (cleanedText.isBlank()) continue
+                val hash = computeMessageHash(cleanedText, msg.isOutgoing, msg.senderName)
+                if (!seenInBatch.containsKey(hash)) {
+                    seenInBatch[hash] = msg.copy(text = cleanedText)
+                }
+            }
+            if (seenInBatch.isEmpty()) return@withLock 0
+
+            val batchList = seenInBatch.entries.toList()
+            val anchorOrders = Array<Long?>(batchList.size) { idx ->
+                existingByHash[batchList[idx].key]?.sequenceOrder
+            }
+
+            // Skip work fast if every single visible message is already saved
+            if (anchorOrders.all { it != null }) return@withLock 0
+
+            val toInsert = mutableListOf<ChatMessageEntity>()
+            val now = System.currentTimeMillis()
+
+            var i = 0
+            while (i < batchList.size) {
+                if (anchorOrders[i] != null) {
+                    i++
+                    continue
+                }
+                val runStart = i
+                while (i < batchList.size && anchorOrders[i] == null) {
+                    i++
+                }
+                val runEnd = i // exclusive
+                val runCount = runEnd - runStart
+
+                val leftOrder = if (runStart > 0) anchorOrders[runStart - 1] else null
+                val rightOrder = if (runEnd < batchList.size) anchorOrders[runEnd] else null
+
+                for (offset in 0 until runCount) {
+                    val idx = runStart + offset
+                    val (hash, msg) = batchList[idx]
+                    val seqOrder = when {
+                        leftOrder != null && rightOrder != null && rightOrder > leftOrder + 1L -> {
+                            val span = rightOrder - leftOrder
+                            leftOrder + ((span * (offset + 1)) / (runCount + 1))
+                        }
+                        rightOrder != null -> {
+                            // User scrolled up to reveal older messages above the earliest anchor
+                            rightOrder - ((runCount - offset) * ORDER_STEP)
+                        }
+                        leftOrder != null -> {
+                            // New messages below the last known anchor
+                            val base = maxOf(leftOrder, maxOrder)
+                            base + ((offset + 1) * ORDER_STEP)
+                        }
+                        else -> {
+                            // First capture for this contact+app (or disconnected scroll jump)
+                            maxOrder + ((offset + 1) * ORDER_STEP)
+                        }
+                    }
+                    if (seqOrder > maxOrder) maxOrder = seqOrder
+
+                    toInsert.add(
+                        ChatMessageEntity(
+                            contactKey = unifiedKey,
+                            messengerId = messengerId,
+                            dedupHash = hash,
+                            text = msg.text,
+                            isOutgoing = msg.isOutgoing,
+                            senderName = msg.senderName,
+                            timestampHint = msg.timestampHint,
+                            sequenceOrder = seqOrder,
+                            capturedAtMillis = now
+                        )
+                    )
+                }
+            }
+
+            if (toInsert.isEmpty()) return@withLock 0
+
+            val insertedIds = chatMessageDao.insertAllIgnore(toInsert)
+            val insertedCount = insertedIds.count { it > 0L }
+
+            if (insertedCount > 0) {
+                val totalCount = chatMessageDao.countAllForContact(unifiedKey)
+                val latestSnippet = snapshot.messages.lastOrNull()?.text?.take(140).orEmpty()
+                val contact = contactDao.getByKey(unifiedKey)
+                if (contact != null) {
+                    contactDao.upsert(
+                        contact.copy(
+                            lastConversationSummary = latestSnippet.ifBlank { contact.lastConversationSummary },
+                            messageCountSeen = totalCount,
+                            lastSeenAtMillis = now
+                        )
+                    )
+                }
+            }
+            insertedCount
+        }
+    }
+
+    /**
+     * Merges stored per-app conversation history with the live visible messages so the AI model
+     * has true multi-turn context rather than reacting blindly to a single snippet.
+     */
+    private suspend fun buildContextualHistory(
+        snapshot: ConversationSnapshot,
+        maxMessages: Int
+    ): List<ChatMessage> {
+        val unifiedKey = MessengerApps.normalizeContactKey(snapshot.contactName)
+        val messengerId = snapshot.messengerId.trim().lowercase()
+        val stored = if (snapshot.isHeaderVerified) {
+            chatMessageDao.getRecentMessages(unifiedKey, messengerId, maxMessages)
+        } else {
+            emptyList()
+        }
+
+        if (stored.isEmpty()) {
+            return snapshot.messages.takeLast(maxMessages)
+        }
+
+        val merged = LinkedHashMap<String, ChatMessage>()
+        stored.forEach { entity ->
+            merged[entity.dedupHash] = ChatMessage(
+                text = entity.text,
+                isOutgoing = entity.isOutgoing,
+                senderName = entity.senderName,
+                timestampHint = entity.timestampHint
+            )
+        }
+        snapshot.messages.forEach { msg ->
+            val cleaned = msg.text.trim()
+            if (cleaned.isNotBlank()) {
+                val hash = computeMessageHash(cleaned, msg.isOutgoing, msg.senderName)
+                if (!merged.containsKey(hash)) {
+                    merged[hash] = msg.copy(text = cleaned)
+                }
+            }
+        }
+        return merged.values.toList().takeLast(maxMessages)
+    }
+
+    private fun computeMessageHash(text: String, isOutgoing: Boolean, senderName: String?): String {
+        val normalized = text
+            .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+        val sender = senderName?.trim()?.lowercase().orEmpty()
+        val payload = "${if (isOutgoing) "O" else "I"}|$sender|$normalized"
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
+        return digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun isBlockedByKeywords(
+        snapshot: ConversationSnapshot,
+        extraText: String = "",
+        contextMessages: List<ChatMessage> = snapshot.messages
+    ): Boolean {
         val raw = configStore.getCurrent().excludedKeywords
         if (raw.isBlank()) return false
         val keywords = raw.split(',', '،', '\n')
             .map { it.trim().lowercase() }
             .filter { it.isNotBlank() }
         if (keywords.isEmpty()) return false
-        val recentText = (snapshot.messages.takeLast(4).joinToString(" ") { it.text } + " " + extraText).lowercase()
+        val recentText = (contextMessages.takeLast(6).joinToString(" ") { it.text } + " " + extraText).lowercase()
         return keywords.any { recentText.contains(it) }
     }
 
@@ -128,25 +337,35 @@ class AssistantRepository(
     ): GenerationResult {
         val config = configStore.getCurrent()
         val persona = getPersonaOrDefault()
-        val contact = contactDao.getByKey(snapshot.contactKey)
+        val unifiedKey = MessengerApps.normalizeContactKey(snapshot.contactName)
+        val contact = contactDao.getByKey(unifiedKey)
 
         if (contact != null && !contact.assistantEnabled) {
             return GenerationResult.Error("دستیار برای مخاطب «${contact.displayName}» غیرفعال شده است.")
         }
 
-        if (isBlockedByKeywords(snapshot)) {
-            return GenerationResult.Error("پیام‌های اخیر حاوی کلمه کلیدی حساس هستند و برای حفظ حریم خصوصی به AI ارسال نشدند.")
+        // Persist latest visible messages into local per-app history first
+        if (snapshot.isHeaderVerified) {
+            persistObservedMessages(snapshot)
+        } else {
+            recordObservedContact(snapshot, allowCreate = false)
         }
 
-        // Only auto-create contact memory once the user actively generates for a verified chat
-        recordObservedContact(snapshot, allowCreate = true)
+        // Use a rich history window (at least 30 messages or user's configured window)
+        val effectiveHistoryLimit = maxOf(config.contextWindowSize, DEFAULT_AI_HISTORY_LIMIT)
+        val historyMessages = buildContextualHistory(snapshot, effectiveHistoryLimit)
+
+        if (isBlockedByKeywords(snapshot, contextMessages = historyMessages)) {
+            return GenerationResult.Error("پیام‌های اخیر حاوی کلمه کلیدی حساس هستند و برای حفظ حریم خصوصی به AI ارسال نشدند.")
+        }
 
         val messages = PromptBuilder.buildMessages(
             persona = persona,
             contact = contact,
             contactDisplayName = snapshot.contactName,
+            messengerNameFa = MessengerApps.labelFa(snapshot.messengerId),
             isGroupChat = snapshot.isGroupChat,
-            recentMessages = snapshot.messages.takeLast(config.contextWindowSize),
+            recentMessages = historyMessages,
             previousDraft = previousDraft,
             refineInstruction = refineInstruction,
             overrideTone = overrideTone
@@ -156,9 +375,9 @@ class AssistantRepository(
         if (result is GenerationResult.Success) {
             historyDao.insert(
                 DraftHistoryEntity(
-                    contactKey = snapshot.contactKey,
+                    contactKey = unifiedKey,
                     contactName = snapshot.contactName,
-                    lastIncomingPreview = snapshot.latestIncomingMessage?.text?.take(120).orEmpty(),
+                    lastIncomingPreview = historyMessages.lastOrNull { !it.isOutgoing }?.text?.take(120).orEmpty(),
                     generatedDraft = result.text,
                     refineInstruction = refineInstruction.orEmpty()
                 )
@@ -169,7 +388,7 @@ class AssistantRepository(
 
     /**
      * Reviews the user's own typed draft, warns if the tone/timing feels off,
-     * and returns a polished, natural improved version.
+     * and returns a polished, natural improved version grounded in stored conversation history.
      */
     suspend fun reviewAndImproveDraft(
         snapshot: ConversationSnapshot,
@@ -182,20 +401,27 @@ class AssistantRepository(
 
         val config = configStore.getCurrent()
         val persona = getPersonaOrDefault()
-        val contact = contactDao.getByKey(snapshot.contactKey)
+        val unifiedKey = MessengerApps.normalizeContactKey(snapshot.contactName)
+        val contact = contactDao.getByKey(unifiedKey)
 
-        if (isBlockedByKeywords(snapshot, draft)) {
-            return DraftReviewResult.Error("متن حاوی کلمه کلیدی حساس است و برای حفظ حریم خصوصی به AI ارسال نشد.")
+        if (snapshot.isHeaderVerified) {
+            persistObservedMessages(snapshot)
         }
 
-        recordObservedContact(snapshot, allowCreate = true)
+        val effectiveHistoryLimit = maxOf(config.contextWindowSize, DEFAULT_AI_HISTORY_LIMIT)
+        val historyMessages = buildContextualHistory(snapshot, effectiveHistoryLimit)
+
+        if (isBlockedByKeywords(snapshot, draft, historyMessages)) {
+            return DraftReviewResult.Error("متن حاوی کلمه کلیدی حساس است و برای حفظ حریم خصوصی به AI ارسال نشد.")
+        }
 
         val messages = PromptBuilder.buildDraftReviewMessages(
             persona = persona,
             contact = contact,
             contactDisplayName = snapshot.contactName,
+            messengerNameFa = MessengerApps.labelFa(snapshot.messengerId),
             isGroupChat = snapshot.isGroupChat,
-            recentMessages = snapshot.messages.takeLast(config.contextWindowSize),
+            recentMessages = historyMessages,
             userDraft = draft,
             customImprovePrompt = config.improvePrompt
         )
@@ -206,7 +432,7 @@ class AssistantRepository(
                 val parsed = parseDraftReviewJson(rawResult.text, fallbackDraft = draft)
                 historyDao.insert(
                     DraftHistoryEntity(
-                        contactKey = snapshot.contactKey,
+                        contactKey = unifiedKey,
                         contactName = snapshot.contactName,
                         lastIncomingPreview = "بررسی متن شما: ${draft.take(80)}",
                         generatedDraft = parsed.improvedText,
@@ -250,7 +476,6 @@ class AssistantRepository(
             return ParsedReview(verdict, feedback, improved)
         }
 
-        // Graceful fallback for smaller local models that ignore JSON formatting
         return ParsedReview(
             verdict = DraftReviewVerdict.IMPROVE,
             feedbackFa = "پیشنهاد بازنویسی متن شما آماده شد:",
@@ -266,5 +491,10 @@ class AssistantRepository(
 
     suspend fun testConnection(overrideConfig: AssistantConfig? = null): ConnectionTestResult {
         return apiClient.testConnection(overrideConfig ?: configStore.getCurrent())
+    }
+
+    companion object {
+        private const val ORDER_STEP = 10_000L
+        private const val DEFAULT_AI_HISTORY_LIMIT = 32
     }
 }
