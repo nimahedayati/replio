@@ -196,7 +196,8 @@ class AssistantRepository(
             contactDisplayName = snapshot.contactName,
             isGroupChat = snapshot.isGroupChat,
             recentMessages = snapshot.messages.takeLast(config.contextWindowSize),
-            userDraft = draft
+            userDraft = draft,
+            customImprovePrompt = config.improvePrompt
         )
 
         return when (val rawResult = apiClient.generateReply(config, messages, temperature = 0.55, maxTokens = 480)) {

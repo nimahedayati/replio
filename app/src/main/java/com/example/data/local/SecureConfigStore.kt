@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.example.data.model.AssistantConfig
+import com.example.data.model.ImprovePromptPresets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +57,9 @@ class SecureConfigStore(context: Context) {
             "رمز,کد تایید,OTP,password,تراکنش,کارت بانکی"
         ).orEmpty()
         val darkTheme = prefs.getBoolean(KEY_DARK_THEME, true)
+        val improvePrompt = prefs.getString(KEY_IMPROVE_PROMPT, ImprovePromptPresets.defaultPrompt)
+            .orEmpty()
+            .ifBlank { ImprovePromptPresets.defaultPrompt }
         val apiKey = readDecryptedApiKey()
 
         return AssistantConfig(
@@ -67,7 +71,8 @@ class SecureConfigStore(context: Context) {
             contextWindowSize = windowSize,
             autoGenerateOnNewMessage = autoGen,
             excludedKeywords = excluded,
-            darkThemeEnabled = darkTheme
+            darkThemeEnabled = darkTheme,
+            improvePrompt = improvePrompt
         )
     }
 
@@ -81,6 +86,7 @@ class SecureConfigStore(context: Context) {
             .putBoolean(KEY_AUTO_GENERATE, cfg.autoGenerateOnNewMessage)
             .putString(KEY_EXCLUDED_KEYWORDS, cfg.excludedKeywords)
             .putBoolean(KEY_DARK_THEME, cfg.darkThemeEnabled)
+            .putString(KEY_IMPROVE_PROMPT, cfg.improvePrompt.trim().ifBlank { ImprovePromptPresets.defaultPrompt })
 
         if (cfg.apiKey.isBlank()) {
             editor.remove(KEY_API_KEY_ENC).remove(KEY_API_KEY_IV)
@@ -153,6 +159,7 @@ class SecureConfigStore(context: Context) {
         private const val KEY_AUTO_GENERATE = "auto_generate"
         private const val KEY_EXCLUDED_KEYWORDS = "excluded_keywords"
         private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_IMPROVE_PROMPT = "improve_prompt"
         private const val KEY_API_KEY_ENC = "api_key_enc"
         private const val KEY_API_KEY_IV = "api_key_iv"
     }

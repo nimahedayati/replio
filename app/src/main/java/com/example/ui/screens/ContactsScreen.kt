@@ -57,6 +57,7 @@ import com.example.data.model.ContactRelation
 import com.example.data.model.ReplyTone
 import com.example.ui.components.EmptyStateBox
 import com.example.ui.components.InitialAvatar
+import com.example.ui.components.MinimalToggleChip
 
 @Composable
 fun ContactsScreen(
@@ -183,6 +184,8 @@ fun ContactsScreen(
                 .align(Alignment.BottomStart)
                 .padding(18.dp)
                 .testTag("add_contact_fab"),
+            shape = RoundedCornerShape(14.dp),
+            elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(0.dp, 0.dp),
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary
         ) {
@@ -390,13 +393,13 @@ private fun ContactEditorDialog(
                 Text("نسبت با مخاطب", style = MaterialTheme.typography.labelMedium)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ContactRelation.entries.forEach { rel ->
-                        FilterChip(
+                        MinimalToggleChip(
+                            label = rel.labelFa,
                             selected = relationId == rel.id,
-                            onClick = { relationId = rel.id },
-                            label = { Text(rel.labelFa) }
+                            onClick = { relationId = rel.id }
                         )
                     }
                 }
@@ -404,18 +407,18 @@ private fun ContactEditorDialog(
                 Text("لحن اختصاصی (اختیاری)", style = MaterialTheme.typography.labelMedium)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    FilterChip(
+                    MinimalToggleChip(
+                        label = "پیش‌فرض",
                         selected = customToneId == null,
-                        onClick = { customToneId = null },
-                        label = { Text("پیش‌فرض") }
+                        onClick = { customToneId = null }
                     )
                     ReplyTone.entries.forEach { tone ->
-                        FilterChip(
+                        MinimalToggleChip(
+                            label = tone.labelFa,
                             selected = customToneId == tone.id,
-                            onClick = { customToneId = tone.id },
-                            label = { Text(tone.labelFa) }
+                            onClick = { customToneId = tone.id }
                         )
                     }
                 }

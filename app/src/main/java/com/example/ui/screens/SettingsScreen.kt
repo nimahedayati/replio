@@ -68,6 +68,7 @@ import com.example.R
 import com.example.data.model.ApiPresets
 import com.example.data.model.AssistantConfig
 import com.example.data.model.ConnectionTestResult
+import com.example.ui.components.MinimalToggleChip
 import com.example.ui.components.SectionCard
 import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -143,17 +144,17 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ApiPresets.all.forEach { preset ->
-                            FilterChip(
+                            MinimalToggleChip(
+                                label = preset.title,
                                 selected = matchedPreset?.id == preset.id,
                                 onClick = {
                                     baseUrl = preset.baseUrl
                                     model = preset.defaultModel
                                     allowHttpLocal = preset.isLocalDefault
                                 },
-                                label = { Text(preset.title) },
                                 modifier = Modifier.testTag("preset_chip_${preset.id}")
                             )
                         }

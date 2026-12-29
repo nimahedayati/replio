@@ -1,15 +1,25 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Groups
@@ -19,15 +29,15 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -90,7 +101,6 @@ fun NegarApp(viewModel: MainViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    // Re-check permissions whenever user returns from system settings screens
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -109,7 +119,6 @@ fun NegarApp(viewModel: MainViewModel) {
         }
     }
 
-    // Back from secondary tabs returns to HOME
     BackHandler(enabled = currentTab != NegarTab.HOME) {
         currentTab = NegarTab.HOME
     }
@@ -124,26 +133,10 @@ fun NegarApp(viewModel: MainViewModel) {
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useNavRail) {
-                    NavigationBar(
-                        windowInsets = WindowInsets.navigationBars,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        NegarTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(tab.labelRes)) },
-                                modifier = Modifier.testTag(tab.testTag)
-                            )
-                        }
-                    }
+                    MinimalBottomBar(
+                        currentTab = currentTab,
+                        onSelectTab = { currentTab = it }
+                    )
                 }
             }
         ) { innerPadding ->
@@ -154,7 +147,7 @@ fun NegarApp(viewModel: MainViewModel) {
             ) {
                 if (useNavRail) {
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
                     ) {
                         NegarTab.entries.forEach { tab ->
@@ -196,7 +189,11 @@ fun NegarApp(viewModel: MainViewModel) {
 
                         NegarTab.PERSONA -> PersonaScreen(
                             persona = persona,
-                            onSave = viewModel::savePersona
+                            improvePrompt = config.improvePrompt,
+                            onSave = { updatedPersona, updatedImprovePrompt ->
+                                viewModel.savePersona(updatedPersona)
+                                viewModel.updateConfig { it.copy(improvePrompt = updatedImprovePrompt.trim()) }
+                            }
                         )
 
                         NegarTab.CONTACTS -> ContactsScreen(
@@ -232,5 +229,75 @@ fun NegarApp(viewModel: MainViewModel) {
             onDismiss = { showSandbox = false },
             onCopied = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
         )
+    }
+}
+
+@Composable
+private fun MinimalBottomBar(
+    currentTab: NegarTab,
+    onSelectTab: (NegarTab) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+    ) {
+        HorizontalDivider(
+            thickness = 0.75.dp,
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            NegarTab.entries.forEach { tab ->
+                val selected = currentTab == tab
+                val contentColor = if (selected) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelectTab(tab) }
+                        )
+                        .testTag(tab.testTag),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = stringResource(tab.labelRes),
+                        tint = contentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = stringResource(tab.labelRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    if (selected) {
+                        Surface(
+                            modifier = Modifier.size(3.5.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondary
+                        ) {}
+                    } else {
+                        Spacer(modifier = Modifier.height(3.5.dp))
+                    }
+                }
+            }
+        }
     }
 }

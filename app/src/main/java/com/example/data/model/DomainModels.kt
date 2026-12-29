@@ -155,6 +155,17 @@ object QuickRefinements {
     )
 }
 
+object ImprovePromptPresets {
+    val defaultPrompt = "منظورم از بهبود متن این است که اگر لحنم ممکن است طرف مقابل را ناراحت کند یا بد به نظر برسد، صادقانه بهم بگو و نرم‌ترش کن. غلط‌های نگارشی و جمله‌بندی‌های ضعیف را هم اصلاح کن ولی معنی اصلی حرفم حفظ شود."
+
+    val presets = listOf(
+        "ضد ناراحتی" to "مطمئن شو طرف مقابل از حرفم ناراحت نشود، اگر تند یا سرد است حتماً بهم هشدار بده و ملایم‌ترش کن.",
+        "اصلاح نگارش" to "فقط غلط‌های املایی، نیم‌فاصله و جمله‌بندی بد را درست کن تا متن روان و طبیعی شود بدون تغییر لحن.",
+        "احترام کاری" to "متن را برای محیط کاری و حرفه‌ای بررسی کن تا دقیق، محترمانه و بدون سوءتفاهم باشد.",
+        "کوتاه و شفاف" to "اگر زیادی توضیح داده‌ام یا پیچیده نوشته‌ام، متن را کوتاه‌تر، شفاف‌تر و محترمانه‌تر بازنویسی کن."
+    )
+}
+
 data class AssistantConfig(
     val baseUrl: String = "https://api.openai.com/v1",
     val apiKey: String = "",
@@ -164,7 +175,8 @@ data class AssistantConfig(
     val contextWindowSize: Int = 12,
     val autoGenerateOnNewMessage: Boolean = false,
     val excludedKeywords: String = "رمز,کد تایید,OTP,password,تراکنش,کارت بانکی",
-    val darkThemeEnabled: Boolean = true
+    val darkThemeEnabled: Boolean = true,
+    val improvePrompt: String = ImprovePromptPresets.defaultPrompt
 ) {
     val hasApiKey: Boolean get() = apiKey.isNotBlank()
     val isLocalEndpoint: Boolean

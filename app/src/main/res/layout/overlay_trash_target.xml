@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/trash_root"
+    android:layout_width="88dp"
+    android:layout_height="88dp"
+    android:visibility="gone">
+
+    <FrameLayout
+        android:id="@+id/trash_circle"
+        android:layout_width="64dp"
+        android:layout_height="64dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_overlay_trash_idle"
+        android:elevation="12dp">
+
+        <ImageView
+            android:id="@+id/trash_icon"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:layout_gravity="center"
+            android:contentDescription="حذف دکمه شناور"
+            android:src="@drawable/ic_overlay_trash" />
+    </FrameLayout>
+
+</FrameLayout>

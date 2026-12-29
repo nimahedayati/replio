@@ -11,20 +11,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Mood
-import androidx.compose.material.icons.rounded.PersonOutline
-import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -41,9 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PersonaEntity
+import com.example.data.model.ImprovePromptPresets
 import com.example.data.model.LanguagePreference
 import com.example.data.model.ReplyLength
 import com.example.data.model.ReplyTone
+import com.example.ui.components.MinimalToggleChip
 import com.example.ui.components.SectionCard
 import kotlin.math.roundToInt
 
@@ -51,7 +44,8 @@ import kotlin.math.roundToInt
 @Composable
 fun PersonaScreen(
     persona: PersonaEntity,
-    onSave: (PersonaEntity) -> Unit
+    improvePrompt: String,
+    onSave: (PersonaEntity, String) -> Unit
 ) {
     var displayName by remember { mutableStateOf(persona.displayName) }
     var bio by remember { mutableStateOf(persona.bio) }
@@ -61,6 +55,7 @@ fun PersonaScreen(
     var emojiLevel by remember { mutableIntStateOf(persona.emojiLevel) }
     var customRules by remember { mutableStateOf(persona.customRules) }
     var styleSamples by remember { mutableStateOf(persona.styleSamples) }
+    var localImprovePrompt by remember { mutableStateOf(improvePrompt) }
 
     LaunchedEffect(persona.updatedAtMillis) {
         displayName = persona.displayName
@@ -73,6 +68,12 @@ fun PersonaScreen(
         styleSamples = persona.styleSamples
     }
 
+    LaunchedEffect(improvePrompt) {
+        if (localImprovePrompt.isBlank() && improvePrompt.isNotBlank()) {
+            localImprovePrompt = improvePrompt
+        }
+    }
+
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -80,74 +81,75 @@ fun PersonaScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .widthIn(max = 640.dp),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
-                Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 2.dp)) {
                     Text(
-                        text = "شخصیت و سبک نوشتاری",
-                        style = MaterialTheme.typography.headlineSmall,
+                        text = "شخصیت و پرامپت‌ها",
+                        style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Replio بر اساس این تنظیمات دقیقاً با لحن خودتان پیش‌نویس می‌سازد.",
+                        text = "سبک نوشتاری و معیار دلخواهتان برای دکمه «بهبود متن».",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
+            // Custom Prompt for Improve Draft button
             item {
                 SectionCard(
-                    title = "معرفی کوتاه شما",
-                    icon = Icons.Rounded.PersonOutline
+                    title = "پرامپت اختصاصی «بهبود متن»",
+                    subtitle = "توضیح دهید منظورتان از بهبود متنی که خودتان نوشته‌اید چیست."
                 ) {
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it },
-                        label = { Text("نام یا لقب شما") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("persona_name_input"),
-                        shape = RoundedCornerShape(14.dp)
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ImprovePromptPresets.presets.forEach { (label, promptText) ->
+                            MinimalToggleChip(
+                                label = label,
+                                selected = localImprovePrompt.trim() == promptText.trim(),
+                                onClick = { localImprovePrompt = promptText }
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = bio,
-                        onValueChange = { bio = it },
-                        label = { Text("درباره شما (شغل، روحیه، ترجیح ارتباط)") },
-                        placeholder = { Text("مثلاً: برنامه‌نویس اندروید، معمولاً کوتاه و بی‌تکلف جواب می‌دهم") },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        value = localImprovePrompt,
+                        onValueChange = { localImprovePrompt = it },
+                        placeholder = { Text("مثلاً: اگر لحنم طرف را ناراحت می‌کند بگو و نرم‌ترش کن...") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("improve_prompt_input"),
+                        shape = RoundedCornerShape(10.dp)
                     )
                 }
             }
 
             item {
-                SectionCard(
-                    title = "لحن، طول و زبان پیش‌فرض",
-                    icon = Icons.Rounded.Translate
-                ) {
+                SectionCard(title = "لحن، طول و زبان") {
                     Text(
-                        text = "لحن نوشتاری",
+                        text = "لحن",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ReplyTone.entries.forEach { tone ->
-                            FilterChip(
+                            MinimalToggleChip(
+                                label = tone.labelFa,
                                 selected = selectedToneId == tone.id,
                                 onClick = { selectedToneId = tone.id },
-                                label = { Text(tone.labelFa) },
                                 modifier = Modifier.testTag("tone_chip_${tone.id}")
                             )
                         }
@@ -155,50 +157,54 @@ fun PersonaScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "طول پاسخ‌ها",
+                        text = "طول پاسخ",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         ReplyLength.entries.forEach { len ->
-                            FilterChip(
+                            MinimalToggleChip(
+                                label = len.labelFa,
                                 selected = selectedLengthId == len.id,
-                                onClick = { selectedLengthId = len.id },
-                                label = { Text(len.labelFa) }
+                                onClick = { selectedLengthId = len.id }
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "زبان پاسخ",
+                        text = "زبان",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         LanguagePreference.entries.forEach { lang ->
-                            FilterChip(
+                            MinimalToggleChip(
+                                label = lang.labelFa,
                                 selected = selectedLangId == lang.id,
-                                onClick = { selectedLangId = lang.id },
-                                label = { Text(lang.labelFa) }
+                                onClick = { selectedLangId = lang.id }
                             )
                         }
                     }
-                }
-            }
 
-            item {
-                SectionCard(
-                    title = "میزان استفاده از ایموجی",
-                    subtitle = when (emojiLevel) {
-                        0 -> "بدون ایموجی — متن کاملاً ساده"
-                        1 -> "ملایم — حداکثر یک ایموجی طبیعی"
-                        else -> "پرانرژی — ۱ تا ۲ ایموجی صمیمی"
-                    },
-                    icon = Icons.Rounded.Mood
-                ) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = when (emojiLevel) {
+                            0 -> "ایموجی: بدون ایموجی"
+                            1 -> "ایموجی: ملایم"
+                            else -> "ایموجی: پرانرژی"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Slider(
                         value = emojiLevel.toFloat(),
                         onValueChange = { emojiLevel = it.roundToInt().coerceIn(0, 2) },
@@ -210,31 +216,46 @@ fun PersonaScreen(
             }
 
             item {
-                SectionCard(
-                    title = "نمونه جملات و قواعد شخصی",
-                    subtitle = "هر خط یک نمونه از طرز حرف زدن واقعی شما در تلگرام",
-                    icon = Icons.Rounded.EditNote
-                ) {
+                SectionCard(title = "معرفی و نمونه لحن") {
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { displayName = it },
+                        label = { Text("نام شما") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("persona_name_input"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = bio,
+                        onValueChange = { bio = it },
+                        label = { Text("معرفی کوتاه") },
+                        minLines = 2,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = styleSamples,
                         onValueChange = { styleSamples = it },
-                        label = { Text("نمونه پیام‌های خودتان") },
-                        placeholder = { Text("سلام چطوری؟ الان سرم شلوغه یکم دیگه خبرت می‌کنم") },
-                        minLines = 3,
-                        maxLines = 6,
+                        label = { Text("نمونه جملات واقعی شما") },
+                        minLines = 2,
+                        maxLines = 5,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(10.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = customRules,
                         onValueChange = { customRules = it },
-                        label = { Text("قواعد همیشگی سبک نوشتاری") },
-                        placeholder = { Text("مثلاً: از گفتن «با کمال میل» یا لحن رباتی خودداری کن") },
+                        label = { Text("قواعد همیشگی") },
                         minLines = 2,
-                        maxLines = 5,
+                        maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(10.dp)
                     )
                 }
             }
@@ -252,22 +273,21 @@ fun PersonaScreen(
                                 emojiLevel = emojiLevel,
                                 customRules = customRules.trim(),
                                 styleSamples = styleSamples.trim()
-                            )
+                            ),
+                            localImprovePrompt.trim().ifBlank { ImprovePromptPresets.defaultPrompt }
                         )
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(48.dp)
                         .testTag("save_persona_button"),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
                 ) {
-                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("ذخیره شخصیت و سبک نوشتاری", style = MaterialTheme.typography.labelLarge)
+                    Text("ذخیره تنظیمات", style = MaterialTheme.typography.labelLarge)
                 }
+                Spacer(modifier = Modifier.height(12.dp))
             }
-
-            item { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
 }

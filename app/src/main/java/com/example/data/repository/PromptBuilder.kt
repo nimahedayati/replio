@@ -122,7 +122,8 @@ object PromptBuilder {
         contactDisplayName: String,
         isGroupChat: Boolean,
         recentMessages: List<ChatMessage>,
-        userDraft: String
+        userDraft: String,
+        customImprovePrompt: String = ""
     ): List<Pair<String, String>> {
         val tone = contact?.customToneId?.takeIf { it.isNotBlank() }?.let { ReplyTone.fromId(it) }
             ?: ReplyTone.fromId(persona.defaultToneId)
@@ -130,11 +131,16 @@ object PromptBuilder {
 
         val systemPrompt = buildString {
             appendLine("تو یک مشاور هوشمند، دلسوز و صادق برای بررسی و بهبود متن پیام‌ها قبل از ارسال در تلگرام هستی.")
-            appendLine("کاربر یک پیش‌نویس نوشته است. وظیفه تو این است که:")
-            appendLine("1) لحن، ادب، شفافیت، غلط‌های نگارشی و تأثیر احساسی این متن را نسبت به مکالمه اخیر و نسبت کاربر با مخاطب بسنجی.")
-            appendLine("2) اگر متن سرد، تند، طعنه‌آمیز، پرخاشگرانه، مبهم، عجولانه یا نامناسب برای ارسال در این لحظه است، verdict را دقیقاً \"caution\" بگذار و خیلی محترمانه و صادقانه بگو چرا الان خوب نیست این را بفرستد (مثلاً حس خوبی نمی‌دهد یا ممکن است سوءتفاهم ایجاد کند).")
+            if (customImprovePrompt.isNotBlank()) {
+                appendLine("هدف و دستور اختصاصی کاربر از «بهبود متن» (اولویت اول):")
+                appendLine(customImprovePrompt.trim())
+                appendLine()
+            }
+            appendLine("وظایف تو:")
+            appendLine("1) لحن، ادب، شفافیت، غلط‌های نگارشی و تأثیر احساسی این متن را نسبت به مکالمه اخیر و نسبت کاربر با مخاطب بسنج.")
+            appendLine("2) اگر متن سرد، تند، طعنه‌آمیز، پرخاشگرانه، مبهم، عجولانه یا نامناسب برای ارسال در این لحظه است، verdict را دقیقاً \"caution\" بگذار و خیلی محترمانه و صادقانه بگو چرا الان خوب نیست این را بفرستد.")
             appendLine("3) اگر متن قابل قبول است اما می‌تواند روان‌تر، محترمانه‌تر یا طبیعی‌تر شود، verdict را \"improve\" بگذار.")
-            appendLine("4) اگر متن خیلی خوب و آماده ارسال است، verdict را \"good\" بگذار و فقط یک نکته مثبت کوتاه بنویس (و در صورت نیاز همان متن یا نسخه خیلی تمیزترش را برگردان).")
+            appendLine("4) اگر متن خیلی خوب و آماده ارسال است، verdict را \"good\" بگذار و فقط یک نکته مثبت کوتاه بنویس.")
             appendLine("5) در بخش improved، یک نسخه بازنویسی‌شده و آماده ارسال مطابق سبک نوشتاری کاربر بنویس.")
             appendLine("سبک مطلوب کاربر: ${tone.labelFa} (${tone.promptHint})")
             appendLine("زبان: ${language.promptHint}")
