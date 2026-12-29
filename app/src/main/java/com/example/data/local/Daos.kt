@@ -52,6 +52,7 @@ interface ChatMessageDao {
     @Query(
         "SELECT * FROM chat_messages " +
             "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
+            "AND dateIsKnown = 1 AND messageTimestampMillis > 0 AND timestampHint IS NOT NULL AND timestampHint != '' " +
             "ORDER BY messageTimestampMillis ASC, sequenceOrder ASC, id ASC"
     )
     fun observeMessages(contactKey: String, messengerId: String): Flow<List<ChatMessageEntity>>
@@ -59,6 +60,7 @@ interface ChatMessageDao {
     @Query(
         "SELECT contactKey, messengerId, COUNT(*) AS count " +
             "FROM chat_messages " +
+            "WHERE dateIsKnown = 1 AND messageTimestampMillis > 0 AND timestampHint IS NOT NULL AND timestampHint != '' " +
             "GROUP BY contactKey, messengerId"
     )
     fun observeAllCounts(): Flow<List<ContactMessageCount>>
@@ -66,6 +68,7 @@ interface ChatMessageDao {
     @Query(
         "SELECT * FROM chat_messages " +
             "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
+            "AND dateIsKnown = 1 AND messageTimestampMillis > 0 AND timestampHint IS NOT NULL AND timestampHint != '' " +
             "ORDER BY messageTimestampMillis ASC, sequenceOrder ASC, id ASC"
     )
     suspend fun getMessages(contactKey: String, messengerId: String): List<ChatMessageEntity>
@@ -74,6 +77,7 @@ interface ChatMessageDao {
         "SELECT * FROM (" +
             "SELECT * FROM chat_messages " +
             "WHERE contactKey = :contactKey AND messengerId = :messengerId " +
+            "AND dateIsKnown = 1 AND messageTimestampMillis > 0 AND timestampHint IS NOT NULL AND timestampHint != '' " +
             "ORDER BY messageTimestampMillis DESC, sequenceOrder DESC, id DESC LIMIT :limit" +
             ") ORDER BY messageTimestampMillis ASC, sequenceOrder ASC, id ASC"
     )
@@ -84,7 +88,8 @@ interface ChatMessageDao {
     ): List<ChatMessageEntity>
 
     @Query(
-        "SELECT COUNT(*) FROM chat_messages WHERE contactKey = :contactKey"
+        "SELECT COUNT(*) FROM chat_messages WHERE contactKey = :contactKey " +
+            "AND dateIsKnown = 1 AND messageTimestampMillis > 0 AND timestampHint IS NOT NULL AND timestampHint != ''"
     )
     suspend fun countAllForContact(contactKey: String): Int
 
@@ -112,10 +117,20 @@ interface ChatMessageDao {
     suspend fun getRecentOutgoingGlobal(limit: Int): List<ChatMessageEntity>
 
     @Query(
-        "UPDATE chat_messages SET dateLabel = :dateLabel, dateIsKnown = 1, messageTimestampMillis = :timestampMillis " +
+        "UPDATE chat_messages SET dedupHash = :newHash, dateLabel = :dateLabel, dateIsKnown = 1, messageTimestampMillis = :timestampMillis " +
             "WHERE id = :id"
     )
-    suspend fun updateMessageDate(id: Long, dateLabel: String, timestampMillis: Long)
+    suspend fun updateMessageDate(id: Long, newHash: String, dateLabel: String, timestampMillis: Long)
+
+    @Query("UPDATE chat_messages SET sequenceOrder = :newOrder WHERE id = :id")
+    suspend fun updateSequenceOrder(id: Long, newOrder: Long)
+
+    @Query(
+        "DELETE FROM chat_messages " +
+            "WHERE dateIsKnown = 0 OR messageTimestampMillis <= 0 OR dateLabel IS NULL OR dateLabel = '' " +
+            "OR timestampHint IS NULL OR timestampHint = ''"
+    )
+    suspend fun deleteIncompleteMessages()
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAllIgnore(messages: List<ChatMessageEntity>): List<Long>

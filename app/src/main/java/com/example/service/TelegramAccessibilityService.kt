@@ -33,6 +33,7 @@ class TelegramAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var visibilityJob: Job? = null
     private var captureJob: Job? = null
+    private var pendingTrailingCapture: Boolean = false
     private var autoGenJob: Job? = null
     private var lastSignature: String = ""
     private var lastPackageName: String = ""
@@ -125,15 +126,22 @@ class TelegramAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Throttled message capture: DO NOT cancel active capture on continuous scroll/animation events!
-        if (captureJob?.isActive != true) {
+        // Throttled message capture with trailing flush so stopping scroll or sending a reply is NEVER missed!
+        if (captureJob?.isActive == true) {
+            pendingTrailingCapture = true
+        } else {
             val captureDelayMs = when (eventType) {
                 AccessibilityEvent.TYPE_VIEW_SCROLLED -> 220L
-                else -> 320L
+                else -> 300L
             }
             captureJob = serviceScope.launch {
                 delay(captureDelayMs)
                 processActiveWindow(pkg, adapter, forceRefresh = false)
+                if (pendingTrailingCapture) {
+                    pendingTrailingCapture = false
+                    delay(200L)
+                    processActiveWindow(pkg, adapter, forceRefresh = false)
+                }
             }
         }
     }
@@ -141,6 +149,7 @@ class TelegramAccessibilityService : AccessibilityService() {
     private fun cancelPendingJobs() {
         visibilityJob?.cancel()
         captureJob?.cancel()
+        pendingTrailingCapture = false
     }
 
     private fun isIgnoredTransientPackage(pkg: String): Boolean {

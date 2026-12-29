@@ -45,6 +45,8 @@ class AssistantRepository(
     private val messagePersistMutex = Mutex()
     private val learningScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeStyleLearningKeys = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var purgedIncompleteOnce = false
 
     val configFlow: StateFlow<AssistantConfig> = configStore.config
 
@@ -157,204 +159,93 @@ class AssistantRepository(
             val unifiedKey = MessengerApps.normalizeContactKey(cleanName)
             val messengerId = snapshot.messengerId.trim().lowercase()
 
+            if (!purgedIncompleteOnce) {
+                chatMessageDao.deleteIncompleteMessages()
+                purgedIncompleteOnce = true
+            }
+
             recordObservedContact(snapshot, allowCreate = true)
 
             val existing = chatMessageDao.getMessages(unifiedKey, messengerId)
-            val existingByHash = existing.associateBy { it.dedupHash }
-            val existingUndatedByTextDir = existing
-                .filter { !it.dateIsKnown }
-                .groupBy { textDirKey(it.isOutgoing, it.timestampHint, it.text) }
+            val existingRows = existing.map {
+                com.example.messenger.MessageOrderingEngine.ExistingRow(
+                    id = it.id,
+                    dedupHash = it.dedupHash,
+                    text = it.text,
+                    isOutgoing = it.isOutgoing,
+                    timestampHint = it.timestampHint,
+                    dateLabel = it.dateLabel,
+                    dateIsKnown = it.dateIsKnown,
+                    messageTimestampMillis = it.messageTimestampMillis,
+                    sequenceOrder = it.sequenceOrder
+                )
+            }
 
-            var maxOrder = existing.maxOfOrNull { it.sequenceOrder } ?: (System.currentTimeMillis() * 100L)
-            val maxExistingTs = existing.maxOfOrNull { it.messageTimestampMillis } ?: 0L
+            val plan = com.example.messenger.MessageOrderingEngine.planMerge(
+                existingSorted = existingRows,
+                incomingVisibleOrder = snapshot.messages
+            )
+            if (plan.isEmpty) return@withLock 0
+
             val now = System.currentTimeMillis()
 
-            // Deduplicate within the incoming visible batch itself (preserving top-to-bottom order)
-            val seenInBatch = LinkedHashMap<String, ChatMessage>()
-            for (msg in snapshot.messages) {
-                val cleanedText = msg.text.trim()
-                if (cleanedText.isBlank()) continue
-                val hash = computeMessageHash(
-                    text = cleanedText,
-                    isOutgoing = msg.isOutgoing,
-                    senderName = msg.senderName,
-                    dateLabel = if (msg.dateIsKnown) msg.dateLabel else null,
-                    timestampHint = msg.timestampHint
-                )
-                if (!seenInBatch.containsKey(hash)) {
-                    seenInBatch[hash] = msg.copy(
-                        text = cleanedText,
-                        dateLabel = if (msg.dateIsKnown) msg.dateLabel else null
+            // 1) Apply atomic date + hash backfills first so future frames match exact rows without duplicating
+            for (bf in plan.backfills) {
+                runCatching {
+                    chatMessageDao.updateMessageDate(bf.id, bf.newHash, bf.dateLabel, bf.timestampMillis)
+                }
+            }
+
+            // 2) Rebalance tight sequenceOrder gaps if needed so order stays strictly monotonic
+            for (upd in plan.orderUpdates) {
+                chatMessageDao.updateSequenceOrder(upd.id, upd.newSequenceOrder)
+            }
+
+            // 3) Insert genuinely new rows in exact screen/chronological sequenceOrder
+            var insertedCount = 0
+            if (plan.inserts.isNotEmpty()) {
+                val entities = plan.inserts.map { ins ->
+                    ChatMessageEntity(
+                        contactKey = unifiedKey,
+                        messengerId = messengerId,
+                        dedupHash = ins.dedupHash,
+                        text = ins.message.text,
+                        isOutgoing = ins.message.isOutgoing,
+                        senderName = ins.message.senderName,
+                        timestampHint = ins.message.timestampHint,
+                        dateLabel = ins.dateLabel,
+                        dateIsKnown = ins.dateIsKnown,
+                        messageTimestampMillis = ins.messageTimestampMillis,
+                        sequenceOrder = ins.sequenceOrder,
+                        capturedAtMillis = now
                     )
                 }
-            }
-            if (seenInBatch.isEmpty()) return@withLock 0
+                val insertedIds = chatMessageDao.insertAllIgnore(entities)
+                insertedCount = insertedIds.count { it > 0L }
 
-            val batchList = seenInBatch.entries.toList()
-            val anchorOrders = Array<Long?>(batchList.size) { idx ->
-                val (hash, msg) = batchList[idx]
-                existingByHash[hash]?.sequenceOrder
-                    ?: if (msg.dateIsKnown && !msg.dateLabel.isNullOrBlank()) {
-                        // Match previously undated copy so we backfill its real date instead of duplicating it!
-                        existingUndatedByTextDir[textDirKey(msg.isOutgoing, msg.timestampHint, msg.text)]
-                            ?.firstOrNull()
-                            ?.sequenceOrder
-                    } else {
-                        null
-                    }
-            }
-
-            // Backfill real date onto previously undated DB rows when a scroll reveals the real date pill
-            var backfilledDates = 0
-            for (idx in batchList.indices) {
-                val (hash, msg) = batchList[idx]
-                if (!msg.dateIsKnown || msg.dateLabel.isNullOrBlank() || msg.messageTimestampMillis <= 0L) continue
-                val exactExisting = existingByHash[hash]
-                if (exactExisting != null && !exactExisting.dateIsKnown) {
-                    chatMessageDao.updateMessageDate(exactExisting.id, msg.dateLabel, msg.messageTimestampMillis)
-                    backfilledDates++
-                } else if (exactExisting == null) {
-                    val undatedMatch = existingUndatedByTextDir[textDirKey(msg.isOutgoing, msg.timestampHint, msg.text)]
-                        ?.firstOrNull()
-                    if (undatedMatch != null) {
-                        chatMessageDao.updateMessageDate(undatedMatch.id, msg.dateLabel, msg.messageTimestampMillis)
-                        backfilledDates++
-                    }
-                }
-            }
-
-            val anchorTimestamps = Array<Long?>(batchList.size) { idx ->
-                val (hash, msg) = batchList[idx]
-                val exTs = existingByHash[hash]?.messageTimestampMillis
-                    ?: existingUndatedByTextDir[textDirKey(msg.isOutgoing, msg.timestampHint, msg.text)]
-                        ?.firstOrNull()?.messageTimestampMillis
-                when {
-                    msg.dateIsKnown && msg.messageTimestampMillis > 0L -> msg.messageTimestampMillis
-                    exTs != null && exTs > 0L -> exTs
-                    else -> null
-                }
-            }
-
-            if (anchorOrders.all { it != null }) {
-                return@withLock backfilledDates
-            }
-
-            // Compute chronological SORT timestamps strictly for ordering — UI date pill is governed by dateIsKnown!
-            val fallbackBaseTs = if (maxExistingTs > 0L) maxExistingTs + 1000L else now - (batchList.size * 1000L)
-            val resolvedSortTimestamps = LongArray(batchList.size)
-            for (k in batchList.indices) {
-                val direct = anchorTimestamps[k]
-                if (direct != null && direct > 0L) {
-                    resolvedSortTimestamps[k] = direct
-                } else {
-                    val leftTs = (k - 1 downTo 0).firstNotNullOfOrNull { idx ->
-                        anchorTimestamps[idx]?.takeIf { it > 0L }
-                    }
-                    val rightTs = (k + 1 until batchList.size).firstNotNullOfOrNull { idx ->
-                        anchorTimestamps[idx]?.takeIf { it > 0L }
-                    }
-                    resolvedSortTimestamps[k] = when {
-                        leftTs != null && rightTs != null && rightTs > leftTs -> leftTs + ((rightTs - leftTs) / 2L)
-                        leftTs != null -> leftTs + 1000L
-                        rightTs != null -> (rightTs - 1000L).coerceAtLeast(1L)
-                        else -> fallbackBaseTs + (k * 1000L)
-                    }
-                }
-            }
-
-            val toInsert = mutableListOf<ChatMessageEntity>()
-
-            var i = 0
-            while (i < batchList.size) {
-                if (anchorOrders[i] != null) {
-                    i++
-                    continue
-                }
-                val runStart = i
-                while (i < batchList.size && anchorOrders[i] == null) {
-                    i++
-                }
-                val runEnd = i
-                val runCount = runEnd - runStart
-
-                val leftOrder = if (runStart > 0) anchorOrders[runStart - 1] else null
-                val rightOrder = if (runEnd < batchList.size) anchorOrders[runEnd] else null
-
-                for (offset in 0 until runCount) {
-                    val idx = runStart + offset
-                    val (hash, msg) = batchList[idx]
-                    val seqOrder = when {
-                        leftOrder != null && rightOrder != null && rightOrder > leftOrder + 1L -> {
-                            val span = rightOrder - leftOrder
-                            leftOrder + ((span * (offset + 1)) / (runCount + 1))
-                        }
-                        rightOrder != null -> rightOrder - ((runCount - offset) * ORDER_STEP)
-                        leftOrder != null -> maxOf(leftOrder, maxOrder) + ((offset + 1) * ORDER_STEP)
-                        else -> maxOrder + ((offset + 1) * ORDER_STEP)
-                    }
-                    if (seqOrder > maxOrder) maxOrder = seqOrder
-
-                    val realDateKnown = msg.dateIsKnown && !msg.dateLabel.isNullOrBlank()
-                    val realDayLabel = if (realDateKnown) msg.dateLabel else null
-                    val sortTs = if (realDateKnown && msg.messageTimestampMillis > 0L) {
-                        msg.messageTimestampMillis
-                    } else {
-                        resolvedSortTimestamps[idx]
-                    }
-
-                    toInsert.add(
-                        ChatMessageEntity(
-                            contactKey = unifiedKey,
-                            messengerId = messengerId,
-                            dedupHash = hash,
-                            text = msg.text,
-                            isOutgoing = msg.isOutgoing,
-                            senderName = msg.senderName,
-                            timestampHint = msg.timestampHint,
-                            dateLabel = realDayLabel,
-                            dateIsKnown = realDateKnown,
-                            messageTimestampMillis = sortTs,
-                            sequenceOrder = seqOrder,
-                            capturedAtMillis = now
+                if (insertedCount > 0) {
+                    val totalCount = chatMessageDao.countAllForContact(unifiedKey)
+                    val latestSnippet = snapshot.messages.lastOrNull()?.text?.take(140).orEmpty()
+                    val contact = contactDao.getByKey(unifiedKey)
+                    if (contact != null) {
+                        contactDao.upsert(
+                            contact.copy(
+                                lastConversationSummary = latestSnippet.ifBlank { contact.lastConversationSummary },
+                                messageCountSeen = totalCount,
+                                lastSeenAtMillis = now
+                            )
                         )
-                    )
+                    }
+
+                    // Refresh local zero-cost style DNA whenever new outgoing messages arrived
+                    if (entities.any { it.isOutgoing }) {
+                        refreshLocalStyleProfiles(unifiedKey, messengerId)
+                    }
                 }
             }
 
-            if (toInsert.isEmpty()) return@withLock backfilledDates
-
-            val insertedIds = chatMessageDao.insertAllIgnore(toInsert)
-            val insertedCount = insertedIds.count { it > 0L }
-
-            if (insertedCount > 0) {
-                val totalCount = chatMessageDao.countAllForContact(unifiedKey)
-                val latestSnippet = snapshot.messages.lastOrNull()?.text?.take(140).orEmpty()
-                val contact = contactDao.getByKey(unifiedKey)
-                if (contact != null) {
-                    contactDao.upsert(
-                        contact.copy(
-                            lastConversationSummary = latestSnippet.ifBlank { contact.lastConversationSummary },
-                            messageCountSeen = totalCount,
-                            lastSeenAtMillis = now
-                        )
-                    )
-                }
-
-                // Refresh local zero-cost style DNA whenever new outgoing messages arrived
-                if (toInsert.any { it.isOutgoing }) {
-                    refreshLocalStyleProfiles(unifiedKey, messengerId)
-                }
-            }
-            insertedCount + backfilledDates
+            insertedCount + plan.backfills.size
         }
-    }
-
-    private fun textDirKey(isOutgoing: Boolean, timestampHint: String?, text: String): String {
-        val norm = text.replace(Regex("[\\u200E\\u200F\\u202A-\\u202E]"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .lowercase()
-        return "${if (isOutgoing) "O" else "I"}|${timestampHint?.trim().orEmpty()}|$norm"
     }
 
     /**
@@ -506,23 +397,13 @@ class AssistantRepository(
         senderName: String?,
         dateLabel: String? = null,
         timestampHint: String? = null
-    ): String {
-        val normalized = text
-            .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E]"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .lowercase()
-        val sender = senderName?.trim()?.lowercase().orEmpty()
-        val timePart = timestampHint?.trim().orEmpty()
-        val datePart = dateLabel?.trim()?.lowercase().orEmpty()
-        val payload = if (timePart.isNotBlank() || datePart.isNotBlank()) {
-            "${if (isOutgoing) "O" else "I"}|$sender|$datePart|$timePart|$normalized"
-        } else {
-            "${if (isOutgoing) "O" else "I"}|$sender|$normalized"
-        }
-        val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
-        return digest.take(12).joinToString("") { "%02x".format(it) }
-    }
+    ): String = com.example.messenger.MessageOrderingEngine.computeMessageHash(
+        text = text,
+        isOutgoing = isOutgoing,
+        senderName = senderName,
+        dateLabel = dateLabel,
+        timestampHint = timestampHint
+    )
 
     suspend fun isBlockedByKeywords(
         snapshot: ConversationSnapshot,
