@@ -260,6 +260,21 @@ fun PersonaScreen(
                 }
             }
 
+            if (persona.autoLearnedStyle.isNotBlank()) {
+                item {
+                    SectionCard(
+                        title = "شناخت خودکار از سبک نوشتاری شما",
+                        subtitle = "بر اساس پیام‌های واقعی خودتان به‌صورت خودکار به‌روزرسانی می‌شود."
+                    ) {
+                        Text(
+                            text = persona.autoLearnedStyle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
             item {
                 Button(
                     onClick = {

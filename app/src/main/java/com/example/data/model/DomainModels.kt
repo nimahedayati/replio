@@ -9,7 +9,8 @@ data class ChatMessage(
     val senderName: String? = null,
     val timestampHint: String? = null,
     val dateLabel: String? = null,
-    val messageTimestampMillis: Long = 0L
+    val messageTimestampMillis: Long = 0L,
+    val dateIsKnown: Boolean = false
 )
 
 /**

@@ -182,10 +182,26 @@ class TelegramAdapter : MessengerAdapter {
         }
         rows.sortBy { it.top }
 
-        val result = mutableListOf<ChatMessage>()
+        var result = mutableListOf<ChatMessage>()
         var currentDateLabel: String? = null
         var currentDayStartMillis: Long? = null
         var viewCountHits = 0
+
+        // Also scan for Telegram's sticky floating date header right near the top of the message list
+        val stickyHeaderFloor = headerBottom + (screenWidthPx * 0.14f).toInt()
+        for (rawRow in rows) {
+            val r = Rect().also { rawRow.node.getBoundsInScreen(it) }
+            if (r.top > stickyHeaderFloor) break
+            val leaves = mutableListOf<LeafNode>()
+            collectRowLeaves(rawRow.node, depth = 0, out = leaves)
+            val txt = if (leaves.size == 1) leaves[0].text else rawRow.node.contentDescription?.toString().orEmpty()
+            val d = TelegramDateParser.parseDateSeparator(txt)
+            if (d != null) {
+                currentDateLabel = d.label
+                currentDayStartMillis = d.dayStartMillis
+                break
+            }
+        }
 
         for (rawRow in rows) {
             val rowNode = rawRow.node
@@ -324,17 +340,23 @@ class TelegramAdapter : MessengerAdapter {
         } else {
             null to rawBody
         }
-        if (finalText.isBlank()) return null
+        if (finalText.length < 2 || isSystemNoise(finalText) || isMetaOnlyNoise(finalText)) return null
 
-        val timestampMillis = TelegramDateParser.combineDayAndTime(currentDayStartMillis, parsedTime)
+        val dateIsKnown = currentDayStartMillis != null && !currentDateLabel.isNullOrBlank()
+        val timestampMillis = if (dateIsKnown) {
+            TelegramDateParser.combineDayAndTime(currentDayStartMillis, parsedTime)
+        } else {
+            0L
+        }
 
         return ChatMessage(
             text = finalText,
             isOutgoing = isOutgoing,
             senderName = senderName,
             timestampHint = parsedTime?.displayTime,
-            dateLabel = currentDateLabel,
-            messageTimestampMillis = timestampMillis
+            dateLabel = if (dateIsKnown) currentDateLabel else null,
+            messageTimestampMillis = timestampMillis,
+            dateIsKnown = dateIsKnown
         )
     }
 
@@ -407,6 +429,12 @@ class TelegramAdapter : MessengerAdapter {
         if (node == null || depth > 8 || out.size > 20) return
         if (!node.isVisibleToUser) return
 
+        val viewId = node.viewIdResourceName.orEmpty().lowercase()
+        // Skip quoted reply preview containers and reaction counters inside a message bubble
+        if (viewId.contains("reply") || viewId.contains("quote") || viewId.contains("reaction")) {
+            return
+        }
+
         val cls = node.className?.toString().orEmpty()
         val rawText = node.text?.toString()?.trim().orEmpty()
         val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
@@ -414,7 +442,7 @@ class TelegramAdapter : MessengerAdapter {
 
         if (node.childCount == 0 || (rawText.isNotBlank() && node.childCount <= 1)) {
             val best = pickBestContent(rawText, rawDesc, cls)
-            if (best.isNotBlank()) {
+            if (best.isNotBlank() && !isMetaOnlyNoise(best)) {
                 out.add(LeafNode(best, rawDesc, cls, bounds))
             }
             return
@@ -659,13 +687,16 @@ class TelegramAdapter : MessengerAdapter {
     }
 
     private fun detectOutgoingHint(combined: String): Boolean? {
-        val l = combined.lowercase()
+        val l = combined.lowercase().trim()
+        val hasTrailingSentStatus = TRAILING_OUTGOING_HINT_REGEX.containsMatchIn(l)
+        val hasLeadingSentStatus = LEADING_OUTGOING_HINT_REGEX.containsMatchIn(l)
+        val hasLeadingRecvStatus = LEADING_INCOMING_HINT_REGEX.containsMatchIn(l)
         return when {
-            l.contains("received") || l.contains("دریافت شد") || l.contains("دریافت شده") -> false
+            hasLeadingSentStatus || hasTrailingSentStatus -> true
+            hasLeadingRecvStatus -> false
             l.contains("sent by you") ||
                 l.contains("sent at") ||
                 l.contains("seen at") ||
-                l.contains("seen") ||
                 l.contains("delivered") ||
                 l.contains("read at") ||
                 l.contains("ارسال شد") ||
@@ -675,6 +706,7 @@ class TelegramAdapter : MessengerAdapter {
                 l.contains("خوانده شد") ||
                 l.contains("شما:") ||
                 l.startsWith("you:") -> true
+            l.contains("received at") || l.contains("دریافت شد") || l.contains("دریافت شده") -> false
             else -> null
         }
     }
@@ -688,16 +720,69 @@ class TelegramAdapter : MessengerAdapter {
         return rightGap + 24 < leftGap
     }
 
+    private fun isMetaOnlyNoise(text: String): Boolean {
+        val l = text.trim().lowercase()
+            .trim('.', ',', '،', ':', ';', '!', '?')
+        return l in setOf(
+            "sent", "seen", "read", "delivered", "received", "reply", "replay", "replies",
+            "replying", "edited", "forwarded", "ارسال شد", "ارسال شده", "دیده شد", "دیده شده",
+            "خوانده شد", "دریافت شد", "دریافت شده", "پاسخ", "بازارسال", "ویرایش", "ویرایش شده",
+            "ویرایش‌شده", "pinned", "سنجاق شده", "comment", "نظرات"
+        ) || l.startsWith("forwarded from") || l.startsWith("بازارسال از") ||
+            l.startsWith("reply to ") || l.startsWith("replying to ") ||
+            l.startsWith("in reply to ") || l.startsWith("پاسخ به ") ||
+            l.startsWith("در پاسخ به ")
+    }
+
     private fun cleanTelegramAccessibilityText(raw: String): String {
-        val cleaned = raw
-            .replace(TRAILING_STATUS_AND_TIME_REGEX, "")
-            .replace(TRAILING_TIME_REGEX, "")
-            .replace(EDITED_WORD_REGEX, " ")
+        var text = raw
+            .replace("\r", "")
+            .trim()
+
+        // 1) Strip Telegram reply/quote lines so quoted text from the other person isn't saved as part of this message
+        if (text.contains('\n')) {
+            val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+            val filtered = lines.filterNot { line ->
+                isMetaOnlyNoise(line) ||
+                    REPLY_PREFIX_LINE_REGEX.matches(line) ||
+                    TelegramDateParser.isPureTime(line) ||
+                    TelegramDateParser.isLikelyDateSeparator(line) ||
+                    VIEW_COUNT_REGEX.matches(line.lowercase())
+            }
+            if (filtered.isNotEmpty()) {
+                text = filtered.joinToString("\n")
+            }
+        }
+
+        // 2) Strip leading status and reply prefixes in either order (e.g. "Sent. Reply to Ali: آره")
+        repeat(2) {
+            text = text.replace(LEADING_STATUS_REGEX, "")
+            text = text.replace(LEADING_REPLY_BLOCK_REGEX, "")
+            text = text.replace(LEADING_QUOTED_BLOCK_REGEX, "")
+        }
+
+        // 3) Strip trailing status/time/checkmarks/read indicators
+        text = text.replace(TRAILING_STATUS_AND_TIME_REGEX, "")
+        text = text.replace(TRAILING_TIME_REGEX, "")
+        text = text.replace(TRAILING_BARE_STATUS_REGEX, "")
+        text = text.replace(TRAILING_STATUS_AND_TIME_REGEX, "")
+
+        // 4) Strip inline standalone Telegram accessibility tokens ("Sent", "Seen", "Delivered", "Edited", "Reply", "Replay")
+        text = text.replace(INLINE_META_TOKENS_REGEX, " ")
+        text = text.replace(EDITED_WORD_REGEX, " ")
+        text = text.replace(VIEW_COUNT_REGEX, " ")
+
+        // 5) Tidy punctuation artifacts left after stripping metadata (keep user's real wording/spelling untouched!)
+        text = text
+            .replace(Regex("\\s*,\\s*,+"), ", ")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .trimEnd(',', '،', '.')
+            .trim(',', '،', ';', ':')
+            .replace(Regex("^[.·•\\-–—]+\\s*"), "")
             .trim()
-        return cleaned.ifBlank { raw.trim() }
+
+        // If cleaning left only metadata word, return blank so caller skips it
+        return if (isMetaOnlyNoise(text) || TelegramDateParser.isPureTime(text)) "" else text
     }
 
     private fun splitGroupSender(text: String): Pair<String?, String> {
@@ -831,14 +916,46 @@ class TelegramAdapter : MessengerAdapter {
         private const val MAX_TREE_DEPTH = 28
         private val VIEW_COUNT_REGEX = Regex("\\b\\d+(?:[.,]\\d+)?[km]?\\s*views?\\b|بازدید", RegexOption.IGNORE_CASE)
         private val PURE_NUMBER_OR_SYMBOLS_REGEX = Regex("^[\\d۰-۹٠-٩\\s:./,،%+\\-–—_@#()\\[\\]]+$")
+        private val REPLY_PREFIX_LINE_REGEX = Regex(
+            "^(?:reply(?:ing)?\\s+to|in\\s+reply\\s+to|forwarded\\s+from|پاسخ\\s+به|در\\s+پاسخ\\s+به|بازارسال\\s+از)\\b.*$",
+            RegexOption.IGNORE_CASE
+        )
+        private val LEADING_REPLY_BLOCK_REGEX = Regex(
+            "^(?:in\\s+reply\\s+to|reply(?:ing)?\\s+to|پاسخ\\s+به|در\\s+پاسخ\\s+به)\\s+[^,،:\\n]{1,60}(?:[,،:]\\s*|\\n+)",
+            RegexOption.IGNORE_CASE
+        )
+        private val LEADING_STATUS_REGEX = Regex(
+            "^(?:sent|seen|read|delivered|received|ارسال\\s*شد(?:ه)?|دیده\\s*شد(?:ه)?|خوانده\\s*شد(?:ه)?|دریافت\\s*شد(?:ه)?)(?:\\s+(?:at|در)\\s+[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?:\\s*(?:AM|PM|ق\\.ظ|ب\\.ظ|ق‌\\.ظ|ب‌\\.ظ))?)?\\s*[.,،:\\-]?\\s*",
+            RegexOption.IGNORE_CASE
+        )
         private val TRAILING_STATUS_AND_TIME_REGEX = Regex(
-            "\\s*,?\\s*(?:Sent|Seen|Read|Delivered|Received|ارسال شده|ارسال شد|دیده شده|دیده شد|خوانده شد|دریافت شده|دریافت شد)(?:\\s+(?:at|در)\\s+[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?:\\s*(?:AM|PM|ق\\.ظ|ب\\.ظ|ق‌\\.ظ|ب‌\\.ظ))?)?\\s*[,.،]?\\s*$",
+            "\\s*[,،.]?\\s*(?:sent|seen|read|delivered|received|ارسال\\s*شد(?:ه)?|دیده\\s*شد(?:ه)?|خوانده\\s*شد(?:ه)?|دریافت\\s*شد(?:ه)?)(?:\\s+(?:at|در)\\s+[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?:\\s*(?:AM|PM|ق\\.ظ|ب\\.ظ|ق‌\\.ظ|ب‌\\.ظ))?)?\\s*[,.،]?\\s*$",
             RegexOption.IGNORE_CASE
         )
         private val TRAILING_TIME_REGEX = Regex(
-            "\\s*,?\\s*(?:at|در)?\\s*[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}\\s*(?:AM|PM|ق\\.ظ|ب\\.ظ|ق‌\\.ظ|ب‌\\.ظ)?\\s*$",
+            "\\s*[,،.]?\\s*(?:at|در)?\\s*[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}\\s*(?:AM|PM|ق\\.ظ|ب\\.ظ|ق‌\\.ظ|ب‌\\.ظ)?\\s*$",
+            RegexOption.IGNORE_CASE
+        )
+        private val TRAILING_BARE_STATUS_REGEX = Regex(
+            "\\s*[,،.]?\\s*\\b(?:sent|seen|read|delivered|received|reply|replay)\\b\\s*$",
+            RegexOption.IGNORE_CASE
+        )
+        private val INLINE_META_TOKENS_REGEX = Regex(
+            "(?:,\\s*|\\s+)(?:sent|seen|delivered|received|reply|replay|ارسال\\s*شده|دیده\\s*شده|خوانده\\s*شده|دریافت\\s*شده)(?=\\s*[,،.]|\\s*$)",
             RegexOption.IGNORE_CASE
         )
         private val EDITED_WORD_REGEX = Regex("\\s*\\b(?:Edited|ویرایش شده|ویرایش‌شده)\\b\\s*", RegexOption.IGNORE_CASE)
+        private val LEADING_QUOTED_BLOCK_REGEX = Regex(
+            "^(?:«[^»]{1,120}»|\"[^\"]{1,120}\")\\s*[,،:\\-]?\\s*"
+        )
+        private val LEADING_OUTGOING_HINT_REGEX = Regex(
+            "^(?:sent|seen|delivered|ارسال\\s*شد(?:ه)?|دیده\\s*شد(?:ه)?|خوانده\\s*شد(?:ه)?)\\b"
+        )
+        private val LEADING_INCOMING_HINT_REGEX = Regex(
+            "^(?:received|دریافت\\s*شد(?:ه)?)\\b"
+        )
+        private val TRAILING_OUTGOING_HINT_REGEX = Regex(
+            "\\b(?:sent|seen|delivered|read\\s+at|ارسال\\s*شد(?:ه)?|دیده\\s*شد(?:ه)?|خوانده\\s*شد(?:ه)?)(?:\\s+(?:at|در)\\s+[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?:\\s*(?:am|pm|ق\\.ظ|ب\\.ظ|ق‌\\.ظ|ب‌\\.ظ))?)?\\s*[.,،]?$"
+        )
     }
 }

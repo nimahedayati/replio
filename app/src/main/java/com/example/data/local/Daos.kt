@@ -88,6 +88,35 @@ interface ChatMessageDao {
     )
     suspend fun countAllForContact(contactKey: String): Int
 
+    @Query(
+        "SELECT COUNT(*) FROM chat_messages " +
+            "WHERE contactKey = :contactKey AND messengerId = :messengerId AND isOutgoing = 1"
+    )
+    suspend fun countOutgoingForContact(contactKey: String, messengerId: String): Int
+
+    @Query(
+        "SELECT * FROM chat_messages " +
+            "WHERE contactKey = :contactKey AND messengerId = :messengerId AND isOutgoing = 1 " +
+            "ORDER BY messageTimestampMillis DESC, sequenceOrder DESC, id DESC LIMIT :limit"
+    )
+    suspend fun getRecentOutgoingForContact(
+        contactKey: String,
+        messengerId: String,
+        limit: Int
+    ): List<ChatMessageEntity>
+
+    @Query(
+        "SELECT * FROM chat_messages WHERE isOutgoing = 1 " +
+            "ORDER BY capturedAtMillis DESC, id DESC LIMIT :limit"
+    )
+    suspend fun getRecentOutgoingGlobal(limit: Int): List<ChatMessageEntity>
+
+    @Query(
+        "UPDATE chat_messages SET dateLabel = :dateLabel, dateIsKnown = 1, messageTimestampMillis = :timestampMillis " +
+            "WHERE id = :id"
+    )
+    suspend fun updateMessageDate(id: Long, dateLabel: String, timestampMillis: Long)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAllIgnore(messages: List<ChatMessageEntity>): List<Long>
 

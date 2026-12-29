@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChatMessageEntity::class,
         DraftHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -76,13 +76,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `user_persona` ADD COLUMN `autoLearnedStyle` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `contact_memories` ADD COLUMN `autoStyleNotes` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `contact_memories` ADD COLUMN `lastStyleAnalyzedCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `dateIsKnown` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "negar_assistant.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

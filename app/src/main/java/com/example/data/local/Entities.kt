@@ -15,6 +15,7 @@ data class PersonaEntity(
     val emojiLevel: Int = 1, // 0 = none, 1 = subtle, 2 = expressive
     val customRules: String = "از زیاده‌گویی و لحن رباتی پرهیز کن. طبیعی و مثل یک انسان واقعی بنویس.",
     val styleSamples: String = "سلام خوبی؟ الان دستم بنده، یکم دیگه می‌بینم و خبرت می‌کنم.\nحتماً رفیق، دمت گرم!",
+    val autoLearnedStyle: String = "",
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -28,6 +29,8 @@ data class ContactMemoryEntity(
     val notes: String = "",
     val lastConversationSummary: String = "",
     val preferredGreeting: String = "",
+    val autoStyleNotes: String = "",
+    val lastStyleAnalyzedCount: Int = 0,
     val assistantEnabled: Boolean = true,
     val messageCountSeen: Int = 0,
     val lastSeenAtMillis: Long = System.currentTimeMillis()
@@ -50,6 +53,7 @@ data class ChatMessageEntity(
     val senderName: String? = null,
     val timestampHint: String? = null,
     val dateLabel: String? = null,
+    val dateIsKnown: Boolean = false,
     val messageTimestampMillis: Long = 0L,
     val sequenceOrder: Long,
     val capturedAtMillis: Long = System.currentTimeMillis()

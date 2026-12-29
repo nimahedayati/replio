@@ -66,6 +66,8 @@ class FloatingOverlayService : Service() {
 
     private var activeTaskType: TaskType? = null
     private var currentBannerText: String = ""
+    private val pendingBubbles: ArrayDeque<String> = ArrayDeque()
+    private var totalBubbleCount: Int = 0
     private var isHoveringTrash: Boolean = false
     private var autoHideBannerJob: Job? = null
 
@@ -192,19 +194,39 @@ class FloatingOverlayService : Service() {
                 hideBanner()
                 return@setOnClickListener
             }
-            hideBanner()
+
             val accessibility = TelegramAccessibilityService.getInstance()
-            if (accessibility != null) {
-                val ok = accessibility.insertDraftIntoActiveChat(text)
-                val toastMsg = if (ok) "در کادر تایپ قرار گرفت" else "کپی شد — در کادر پیست کنید"
-                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+            val inserted = if (accessibility != null) {
+                accessibility.insertDraftIntoActiveChat(text)
             } else {
                 TelegramAccessibilityService.copyToClipboard(this, text)
-                Toast.makeText(this, "کپی شد (سرویس دسترسی خاموش است)", Toast.LENGTH_SHORT).show()
+                false
+            }
+
+            if (pendingBubbles.isNotEmpty()) {
+                val doneIndex = (totalBubbleCount - pendingBubbles.size).coerceAtLeast(1)
+                val nextBubble = pendingBubbles.removeFirst()
+                displayBubbleText(nextBubble)
+                val msg = if (inserted) {
+                    "پیام $doneIndex/$totalBubbleCount در کادر قرار گرفت — بعدی آماده است"
+                } else {
+                    "پیام $doneIndex/$totalBubbleCount کپی شد — بعدی آماده است"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            } else {
+                hideBanner()
+                val toastMsg = when {
+                    accessibility == null -> "کپی شد (سرویس دسترسی خاموش است)"
+                    inserted -> "در کادر تایپ قرار گرفت"
+                    else -> "کپی شد — در کادر پیست کنید"
+                }
+                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
             }
         }
 
         btnClose.setOnClickListener {
+            pendingBubbles.clear()
+            totalBubbleCount = 0
             hideBanner()
         }
 
@@ -452,6 +474,22 @@ class FloatingOverlayService : Service() {
 
     private fun showResultBanner(text: String, @Suppress("UNUSED_PARAMETER") feedback: DraftReviewFeedback?) {
         autoHideBannerJob?.cancel()
+        val parts = text.split("|||")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        pendingBubbles.clear()
+        if (parts.isEmpty()) return
+
+        totalBubbleCount = parts.size
+        val firstBubble = parts.first()
+        for (i in 1 until parts.size) {
+            pendingBubbles.addLast(parts[i])
+        }
+        displayBubbleText(firstBubble)
+    }
+
+    private fun displayBubbleText(text: String) {
         val v = bannerView ?: return
         currentBannerText = text
 
@@ -474,6 +512,8 @@ class FloatingOverlayService : Service() {
 
     private fun showErrorBanner(errorMessage: String) {
         autoHideBannerJob?.cancel()
+        pendingBubbles.clear()
+        totalBubbleCount = 0
         val v = bannerView ?: return
         currentBannerText = ""
 
@@ -500,6 +540,9 @@ class FloatingOverlayService : Service() {
 
     private fun hideBanner() {
         autoHideBannerJob?.cancel()
+        pendingBubbles.clear()
+        totalBubbleCount = 0
+        currentBannerText = ""
         val v = bannerView ?: return
         if (v.visibility != View.VISIBLE) return
         v.animate().alpha(0f).translationY(-dp(16).toFloat()).setDuration(140).withEndAction {

@@ -137,10 +137,9 @@ object TelegramDateParser {
     }
 
     fun combineDayAndTime(dayStartMillis: Long?, parsedTime: ParsedTime?): Long {
-        if (dayStartMillis == null && parsedTime == null) return 0L
-        val baseDay = dayStartMillis ?: startOfToday().timeInMillis
-        if (parsedTime == null) return baseDay
-        return baseDay + (parsedTime.hour24 * 3_600_000L) + (parsedTime.minute * 60_000L)
+        if (dayStartMillis == null) return 0L
+        if (parsedTime == null) return dayStartMillis
+        return dayStartMillis + (parsedTime.hour24 * 3_600_000L) + (parsedTime.minute * 60_000L)
     }
 
     fun formatDayLabel(timestampMillis: Long): String {

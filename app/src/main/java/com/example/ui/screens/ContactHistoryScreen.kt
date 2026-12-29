@@ -24,14 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,7 +74,6 @@ fun ContactHistoryScreen(
             availableApps.firstOrNull { (appCounts[it] ?: 0) > 0 } ?: MessengerApps.TELEGRAM
         )
     }
-    var searchQuery by remember(contact.contactKey, selectedApp) { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
 
     val messagesFlow = remember(contact.contactKey, selectedApp) {
@@ -84,16 +81,10 @@ fun ContactHistoryScreen(
     }
     val messages by messagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val filteredMessages = remember(messages, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) messages
-        else messages.filter { it.text.lowercase().contains(q) }
-    }
-
     val listState = rememberLazyListState()
-    LaunchedEffect(selectedApp, filteredMessages.size) {
-        if (filteredMessages.isNotEmpty() && searchQuery.isBlank()) {
-            listState.scrollToItem(filteredMessages.lastIndex)
+    LaunchedEffect(selectedApp, messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.scrollToItem(messages.lastIndex)
         }
     }
 
@@ -186,28 +177,7 @@ fun ContactHistoryScreen(
                     .fillMaxSize()
                     .widthIn(max = 680.dp)
             ) {
-                if (messages.size >= 5) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        placeholder = { Text("جستجو در پیام‌های $selectedAppLabel...") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("history_search_input")
-                    )
-                }
-
-                if (filteredMessages.isEmpty()) {
+                if (messages.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -216,16 +186,8 @@ fun ContactHistoryScreen(
                     ) {
                         EmptyStateBox(
                             icon = Icons.Rounded.ChatBubbleOutline,
-                            title = if (messages.isEmpty()) {
-                                "تاریخچه $selectedAppLabel خالی است"
-                            } else {
-                                "پیامی با این عبارت پیدا نشد"
-                            },
-                            message = if (messages.isEmpty()) {
-                                "با باز کردن یا اسکرول کردن چت این مخاطب در $selectedAppLabel، پیام‌ها به‌صورت خودکار و بدون تکرار اینجا ذخیره می‌شوند."
-                            } else {
-                                "عبارت جستجو را تغییر دهید."
-                            }
+                            title = "تاریخچه $selectedAppLabel خالی است",
+                            message = "با باز کردن یا اسکرول کردن چت این مخاطب در $selectedAppLabel، پیام‌ها به‌صورت خودکار و بدون تکرار اینجا ذخیره می‌شوند."
                         )
                     }
                 } else {
@@ -235,21 +197,15 @@ fun ContactHistoryScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        filteredMessages.forEachIndexed { index, msg ->
-                            val currentDay = msg.dateLabel?.takeIf { it.isNotBlank() }
-                                ?: if (msg.messageTimestampMillis > 0L) {
-                                    com.example.messenger.TelegramDateParser.formatDayLabel(msg.messageTimestampMillis)
-                                } else {
-                                    ""
-                                }
+                        messages.forEachIndexed { index, msg ->
+                            val currentDay = if (msg.dateIsKnown && !msg.dateLabel.isNullOrBlank()) {
+                                msg.dateLabel
+                            } else {
+                                ""
+                            }
                             val prevDay = if (index > 0) {
-                                val prev = filteredMessages[index - 1]
-                                prev.dateLabel?.takeIf { it.isNotBlank() }
-                                    ?: if (prev.messageTimestampMillis > 0L) {
-                                        com.example.messenger.TelegramDateParser.formatDayLabel(prev.messageTimestampMillis)
-                                    } else {
-                                        ""
-                                    }
+                                val prev = messages[index - 1]
+                                if (prev.dateIsKnown && !prev.dateLabel.isNullOrBlank()) prev.dateLabel else ""
                             } else {
                                 ""
                             }

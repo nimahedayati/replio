@@ -31,7 +31,8 @@ import java.lang.ref.WeakReference
 class TelegramAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var debounceJob: Job? = null
+    private var visibilityJob: Job? = null
+    private var captureJob: Job? = null
     private var autoGenJob: Job? = null
     private var lastSignature: String = ""
     private var lastPackageName: String = ""
@@ -55,7 +56,7 @@ class TelegramAccessibilityService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_SCROLLED or
                 AccessibilityEvent.TYPE_VIEW_FOCUSED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            notificationTimeout = 120L
+            notificationTimeout = 60L
             flags = flags or
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -87,11 +88,11 @@ class TelegramAccessibilityService : AccessibilityService() {
                     // Opening MainActivity hides the dock; overlay windows won't fire TYPE_WINDOW_STATE_CHANGED
                     val cls = event.className?.toString().orEmpty()
                     if (cls.contains("MainActivity", ignoreCase = true)) {
-                        debounceJob?.cancel()
+                        cancelPendingJobs()
                         ConversationStateHolder.setInDirectChatScreen(false)
                     }
                 } else {
-                    debounceJob?.cancel()
+                    cancelPendingJobs()
                     ConversationStateHolder.setInDirectChatScreen(false)
                 }
             }
@@ -100,22 +101,46 @@ class TelegramAccessibilityService : AccessibilityService() {
 
         lastPackageName = pkg
 
+        val currentlyInChat = ConversationStateHolder.isInDirectChatScreen.value
+
+        // Fast-path visibility check: NEVER reset-debounce dock appearance when opening a chat!
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             lastSignature = ""
+            visibilityJob?.cancel()
+            visibilityJob = serviceScope.launch {
+                // Immediate check (no delay) + quick follow-up once Telegram finishes slide animation (~140ms)
+                processActiveWindow(pkg, adapter, forceRefresh = false)
+                delay(140L)
+                processActiveWindow(pkg, adapter, forceRefresh = false)
+            }
+            return
         }
 
-        val userDebounce = repository.getCurrentConfig().debounceMs.coerceIn(500L, 5000L)
-        val captureDelayMs = when (eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 180L
-            AccessibilityEvent.TYPE_VIEW_SCROLLED -> 300L
-            else -> minOf(userDebounce, 650L)
+        if (!currentlyInChat && visibilityJob?.isActive != true) {
+            // While dock is hidden inside Telegram, probe promptly so opening a chat reveals it in <150ms
+            visibilityJob = serviceScope.launch {
+                delay(50L)
+                processActiveWindow(pkg, adapter, forceRefresh = false)
+            }
+            return
         }
 
-        debounceJob?.cancel()
-        debounceJob = serviceScope.launch {
-            delay(captureDelayMs)
-            processActiveWindow(pkg, adapter, forceRefresh = false)
+        // Throttled message capture: DO NOT cancel active capture on continuous scroll/animation events!
+        if (captureJob?.isActive != true) {
+            val captureDelayMs = when (eventType) {
+                AccessibilityEvent.TYPE_VIEW_SCROLLED -> 220L
+                else -> 320L
+            }
+            captureJob = serviceScope.launch {
+                delay(captureDelayMs)
+                processActiveWindow(pkg, adapter, forceRefresh = false)
+            }
         }
+    }
+
+    private fun cancelPendingJobs() {
+        visibilityJob?.cancel()
+        captureJob?.cancel()
     }
 
     private fun isIgnoredTransientPackage(pkg: String): Boolean {
@@ -262,14 +287,14 @@ class TelegramAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        debounceJob?.cancel()
+        cancelPendingJobs()
         autoGenJob?.cancel()
     }
 
     override fun onDestroy() {
         instanceRef = null
         ConversationStateHolder.setAccessibilityConnected(false)
-        debounceJob?.cancel()
+        cancelPendingJobs()
         autoGenJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()

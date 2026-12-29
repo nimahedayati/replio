@@ -13,6 +13,7 @@ import com.example.data.local.SecureConfigStore
 import com.example.data.model.AssistantConfig
 import com.example.data.model.ChatMessage
 import com.example.data.model.ConnectionTestResult
+import com.example.data.model.ContactRelation
 import com.example.data.model.ConversationSnapshot
 import com.example.data.model.DraftReviewResult
 import com.example.data.model.DraftReviewVerdict
@@ -20,13 +21,18 @@ import com.example.data.model.GenerationResult
 import com.example.data.model.MessengerApps
 import com.example.data.model.ReplyTone
 import com.example.data.remote.OpenAiCompatibleClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 class AssistantRepository(
     private val personaDao: PersonaDao,
@@ -37,6 +43,8 @@ class AssistantRepository(
     private val apiClient: OpenAiCompatibleClient
 ) {
     private val messagePersistMutex = Mutex()
+    private val learningScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeStyleLearningKeys = ConcurrentHashMap.newKeySet<String>()
 
     val configFlow: StateFlow<AssistantConfig> = configStore.config
 
@@ -134,7 +142,11 @@ class AssistantRepository(
     /**
      * Captures visible chat messages into local Room storage partitioned by (unified contactKey, messengerId).
      * Uses SHA-256 deduplication + a UNIQUE DB index so duplicate messages are NEVER saved.
-     * Uses anchor-based sequence ordering so scrolling up inserts older messages BEFORE existing anchors.
+     *
+     * Date integrity rule:
+     * - Stores `dateIsKnown = true` and `dateLabel` ONLY when Telegram actually displayed a real date pill
+     *   for that message (or sticky date header). NEVER invents "امروز" (Today) for undated scrolled rows!
+     * - Backfills previously undated DB rows if a later scroll reveals their real date pill.
      */
     suspend fun persistObservedMessages(snapshot: ConversationSnapshot): Int {
         if (!snapshot.isHeaderVerified || snapshot.isChannel || snapshot.messages.isEmpty()) return 0
@@ -149,7 +161,12 @@ class AssistantRepository(
 
             val existing = chatMessageDao.getMessages(unifiedKey, messengerId)
             val existingByHash = existing.associateBy { it.dedupHash }
+            val existingUndatedByTextDir = existing
+                .filter { !it.dateIsKnown }
+                .groupBy { textDirKey(it.isOutgoing, it.timestampHint, it.text) }
+
             var maxOrder = existing.maxOfOrNull { it.sequenceOrder } ?: (System.currentTimeMillis() * 100L)
+            val maxExistingTs = existing.maxOfOrNull { it.messageTimestampMillis } ?: 0L
             val now = System.currentTimeMillis()
 
             // Deduplicate within the incoming visible batch itself (preserving top-to-bottom order)
@@ -161,37 +178,74 @@ class AssistantRepository(
                     text = cleanedText,
                     isOutgoing = msg.isOutgoing,
                     senderName = msg.senderName,
-                    dateLabel = msg.dateLabel,
+                    dateLabel = if (msg.dateIsKnown) msg.dateLabel else null,
                     timestampHint = msg.timestampHint
                 )
                 if (!seenInBatch.containsKey(hash)) {
-                    seenInBatch[hash] = msg.copy(text = cleanedText)
+                    seenInBatch[hash] = msg.copy(
+                        text = cleanedText,
+                        dateLabel = if (msg.dateIsKnown) msg.dateLabel else null
+                    )
                 }
             }
             if (seenInBatch.isEmpty()) return@withLock 0
 
             val batchList = seenInBatch.entries.toList()
             val anchorOrders = Array<Long?>(batchList.size) { idx ->
-                existingByHash[batchList[idx].key]?.sequenceOrder
+                val (hash, msg) = batchList[idx]
+                existingByHash[hash]?.sequenceOrder
+                    ?: if (msg.dateIsKnown && !msg.dateLabel.isNullOrBlank()) {
+                        // Match previously undated copy so we backfill its real date instead of duplicating it!
+                        existingUndatedByTextDir[textDirKey(msg.isOutgoing, msg.timestampHint, msg.text)]
+                            ?.firstOrNull()
+                            ?.sequenceOrder
+                    } else {
+                        null
+                    }
             }
+
+            // Backfill real date onto previously undated DB rows when a scroll reveals the real date pill
+            var backfilledDates = 0
+            for (idx in batchList.indices) {
+                val (hash, msg) = batchList[idx]
+                if (!msg.dateIsKnown || msg.dateLabel.isNullOrBlank() || msg.messageTimestampMillis <= 0L) continue
+                val exactExisting = existingByHash[hash]
+                if (exactExisting != null && !exactExisting.dateIsKnown) {
+                    chatMessageDao.updateMessageDate(exactExisting.id, msg.dateLabel, msg.messageTimestampMillis)
+                    backfilledDates++
+                } else if (exactExisting == null) {
+                    val undatedMatch = existingUndatedByTextDir[textDirKey(msg.isOutgoing, msg.timestampHint, msg.text)]
+                        ?.firstOrNull()
+                    if (undatedMatch != null) {
+                        chatMessageDao.updateMessageDate(undatedMatch.id, msg.dateLabel, msg.messageTimestampMillis)
+                        backfilledDates++
+                    }
+                }
+            }
+
             val anchorTimestamps = Array<Long?>(batchList.size) { idx ->
-                val exTs = existingByHash[batchList[idx].key]?.messageTimestampMillis
-                val msgTs = batchList[idx].value.messageTimestampMillis
+                val (hash, msg) = batchList[idx]
+                val exTs = existingByHash[hash]?.messageTimestampMillis
+                    ?: existingUndatedByTextDir[textDirKey(msg.isOutgoing, msg.timestampHint, msg.text)]
+                        ?.firstOrNull()?.messageTimestampMillis
                 when {
-                    msgTs > 0L -> msgTs
+                    msg.dateIsKnown && msg.messageTimestampMillis > 0L -> msg.messageTimestampMillis
                     exTs != null && exTs > 0L -> exTs
                     else -> null
                 }
             }
 
-            if (anchorOrders.all { it != null }) return@withLock 0
+            if (anchorOrders.all { it != null }) {
+                return@withLock backfilledDates
+            }
 
-            // Assign a smooth chronological timestamp for any untimed message based on neighbors
-            val resolvedTimestamps = LongArray(batchList.size)
+            // Compute chronological SORT timestamps strictly for ordering — UI date pill is governed by dateIsKnown!
+            val fallbackBaseTs = if (maxExistingTs > 0L) maxExistingTs + 1000L else now - (batchList.size * 1000L)
+            val resolvedSortTimestamps = LongArray(batchList.size)
             for (k in batchList.indices) {
                 val direct = anchorTimestamps[k]
                 if (direct != null && direct > 0L) {
-                    resolvedTimestamps[k] = direct
+                    resolvedSortTimestamps[k] = direct
                 } else {
                     val leftTs = (k - 1 downTo 0).firstNotNullOfOrNull { idx ->
                         anchorTimestamps[idx]?.takeIf { it > 0L }
@@ -199,11 +253,11 @@ class AssistantRepository(
                     val rightTs = (k + 1 until batchList.size).firstNotNullOfOrNull { idx ->
                         anchorTimestamps[idx]?.takeIf { it > 0L }
                     }
-                    resolvedTimestamps[k] = when {
+                    resolvedSortTimestamps[k] = when {
                         leftTs != null && rightTs != null && rightTs > leftTs -> leftTs + ((rightTs - leftTs) / 2L)
                         leftTs != null -> leftTs + 1000L
                         rightTs != null -> (rightTs - 1000L).coerceAtLeast(1L)
-                        else -> now - ((batchList.size - k) * 1000L)
+                        else -> fallbackBaseTs + (k * 1000L)
                     }
                 }
             }
@@ -240,9 +294,13 @@ class AssistantRepository(
                     }
                     if (seqOrder > maxOrder) maxOrder = seqOrder
 
-                    val finalTs = resolvedTimestamps[idx]
-                    val resolvedDayLabel = msg.dateLabel?.takeIf { it.isNotBlank() }
-                        ?: if (finalTs > 0L) com.example.messenger.TelegramDateParser.formatDayLabel(finalTs) else null
+                    val realDateKnown = msg.dateIsKnown && !msg.dateLabel.isNullOrBlank()
+                    val realDayLabel = if (realDateKnown) msg.dateLabel else null
+                    val sortTs = if (realDateKnown && msg.messageTimestampMillis > 0L) {
+                        msg.messageTimestampMillis
+                    } else {
+                        resolvedSortTimestamps[idx]
+                    }
 
                     toInsert.add(
                         ChatMessageEntity(
@@ -253,8 +311,9 @@ class AssistantRepository(
                             isOutgoing = msg.isOutgoing,
                             senderName = msg.senderName,
                             timestampHint = msg.timestampHint,
-                            dateLabel = resolvedDayLabel,
-                            messageTimestampMillis = finalTs,
+                            dateLabel = realDayLabel,
+                            dateIsKnown = realDateKnown,
+                            messageTimestampMillis = sortTs,
                             sequenceOrder = seqOrder,
                             capturedAtMillis = now
                         )
@@ -262,7 +321,7 @@ class AssistantRepository(
                 }
             }
 
-            if (toInsert.isEmpty()) return@withLock 0
+            if (toInsert.isEmpty()) return@withLock backfilledDates
 
             val insertedIds = chatMessageDao.insertAllIgnore(toInsert)
             val insertedCount = insertedIds.count { it > 0L }
@@ -280,8 +339,114 @@ class AssistantRepository(
                         )
                     )
                 }
+
+                // Refresh local zero-cost style DNA whenever new outgoing messages arrived
+                if (toInsert.any { it.isOutgoing }) {
+                    refreshLocalStyleProfiles(unifiedKey, messengerId)
+                }
             }
-            insertedCount
+            insertedCount + backfilledDates
+        }
+    }
+
+    private fun textDirKey(isOutgoing: Boolean, timestampHint: String?, text: String): String {
+        val norm = text.replace(Regex("[\\u200E\\u200F\\u202A-\\u202E]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+        return "${if (isOutgoing) "O" else "I"}|${timestampHint?.trim().orEmpty()}|$norm"
+    }
+
+    /**
+     * Zero-API-cost living style profiler: learns the user's real texting habits both for this specific
+     * contact and globally across all chats whenever outgoing messages grow.
+     */
+    private suspend fun refreshLocalStyleProfiles(unifiedKey: String, messengerId: String) {
+        val outgoingForContact = chatMessageDao.getRecentOutgoingForContact(unifiedKey, messengerId, 28)
+        val allForContact = chatMessageDao.getRecentMessages(unifiedKey, messengerId, 40)
+        val contact = contactDao.getByKey(unifiedKey)
+
+        if (contact != null && outgoingForContact.size >= 3) {
+            val report = UserStyleAnalyzer.analyzeOutgoing(outgoingForContact, allForContact)
+            if (report != null) {
+                // Keep richer AI-generated notes if already present; otherwise store instant local summary
+                val shouldUpdateNotes = contact.autoStyleNotes.isBlank() ||
+                    contact.lastStyleAnalyzedCount == 0
+                if (shouldUpdateNotes) {
+                    contactDao.upsert(contact.copy(autoStyleNotes = report.summaryFa))
+                }
+            }
+        }
+
+        // Update global persona auto-learned summary when enough outgoing samples exist
+        val globalOutgoing = chatMessageDao.getRecentOutgoingGlobal(45)
+        if (globalOutgoing.size >= 6) {
+            val globalReport = UserStyleAnalyzer.analyzeOutgoing(globalOutgoing)
+            if (globalReport != null) {
+                val persona = getPersonaOrDefault()
+                if (persona.autoLearnedStyle != globalReport.summaryFa) {
+                    personaDao.upsert(
+                        persona.copy(
+                            id = 1,
+                            autoLearnedStyle = globalReport.summaryFa
+                        )
+                    )
+                }
+            }
+        }
+
+        // Quietly upgrade per-contact memory with LLM synthesis only when needed (>= 12 new outgoing messages)
+        if (contact != null) {
+            val totalOut = chatMessageDao.countOutgoingForContact(unifiedKey, messengerId)
+            val config = configStore.getCurrent()
+            if (config.isReadyForRequests &&
+                totalOut >= 6 &&
+                (contact.lastStyleAnalyzedCount == 0 || totalOut - contact.lastStyleAnalyzedCount >= 12)
+            ) {
+                maybeRefreshAiStyleMemory(contact, unifiedKey, messengerId, config)
+            }
+        }
+    }
+
+    private fun maybeRefreshAiStyleMemory(
+        contact: ContactMemoryEntity,
+        unifiedKey: String,
+        messengerId: String,
+        config: AssistantConfig
+    ) {
+        if (!config.isReadyForRequests) return
+        if (!activeStyleLearningKeys.add(unifiedKey)) return
+
+        learningScope.launch {
+            try {
+                val outgoing = chatMessageDao.getRecentOutgoingForContact(unifiedKey, messengerId, 26)
+                val allMsgs = chatMessageDao.getRecentMessages(unifiedKey, messengerId, 40)
+                val totalOut = chatMessageDao.countOutgoingForContact(unifiedKey, messengerId)
+                if (outgoing.size < 6) return@launch
+
+                val report = UserStyleAnalyzer.analyzeOutgoing(outgoing, allMsgs)
+                val prompt = PromptBuilder.buildStyleLearningPrompt(
+                    contactDisplayName = contact.displayName,
+                    relationLabelFa = ContactRelation.fromId(contact.relationId).labelFa,
+                    outgoingSamples = outgoing.map { it.text },
+                    localStatsSummary = report?.summaryFa.orEmpty()
+                )
+                val result = apiClient.generateReply(config, prompt, temperature = 0.35, maxTokens = 260)
+                if (result is GenerationResult.Success) {
+                    val note = result.text.trim()
+                    if (note.length in 10..420) {
+                        val latest = contactDao.getByKey(unifiedKey) ?: contact
+                        contactDao.upsert(
+                            latest.copy(
+                                autoStyleNotes = note,
+                                lastStyleAnalyzedCount = totalOut
+                            )
+                        )
+                    }
+                }
+            } finally {
+                activeStyleLearningKeys.remove(unifiedKey)
+            }
         }
     }
 
@@ -312,7 +477,8 @@ class AssistantRepository(
                 isOutgoing = entity.isOutgoing,
                 senderName = entity.senderName,
                 timestampHint = entity.timestampHint,
-                dateLabel = entity.dateLabel,
+                dateLabel = if (entity.dateIsKnown) entity.dateLabel else null,
+                dateIsKnown = entity.dateIsKnown,
                 messageTimestampMillis = entity.messageTimestampMillis
             )
         }
@@ -323,7 +489,7 @@ class AssistantRepository(
                     text = cleaned,
                     isOutgoing = msg.isOutgoing,
                     senderName = msg.senderName,
-                    dateLabel = msg.dateLabel,
+                    dateLabel = if (msg.dateIsKnown) msg.dateLabel else null,
                     timestampHint = msg.timestampHint
                 )
                 if (!merged.containsKey(hash)) {
@@ -349,8 +515,6 @@ class AssistantRepository(
         val sender = senderName?.trim()?.lowercase().orEmpty()
         val timePart = timestampHint?.trim().orEmpty()
         val datePart = dateLabel?.trim()?.lowercase().orEmpty()
-        // Include date+time when available so distinct "سلام" messages across days are preserved,
-        // while scrolling over the exact same message produces the exact same hash and never duplicates.
         val payload = if (timePart.isNotBlank() || datePart.isNotBlank()) {
             "${if (isOutgoing) "O" else "I"}|$sender|$datePart|$timePart|$normalized"
         } else {
@@ -384,6 +548,7 @@ class AssistantRepository(
         val config = configStore.getCurrent()
         val persona = getPersonaOrDefault()
         val unifiedKey = MessengerApps.normalizeContactKey(snapshot.contactName)
+        val messengerId = snapshot.messengerId.trim().lowercase()
         val contact = contactDao.getByKey(unifiedKey)
 
         if (contact != null && !contact.assistantEnabled) {
@@ -397,7 +562,6 @@ class AssistantRepository(
             recordObservedContact(snapshot, allowCreate = false)
         }
 
-        // Use a rich history window (at least 30 messages or user's configured window)
         val effectiveHistoryLimit = maxOf(config.contextWindowSize, DEFAULT_AI_HISTORY_LIMIT)
         val historyMessages = buildContextualHistory(snapshot, effectiveHistoryLimit)
 
@@ -405,16 +569,26 @@ class AssistantRepository(
             return GenerationResult.Error("پیام‌های اخیر حاوی کلمه کلیدی حساس هستند و برای حفظ حریم خصوصی به AI ارسال نشدند.")
         }
 
+        // Load real outgoing messages for living per-contact & global style mimicry
+        val outgoingForContact = chatMessageDao.getRecentOutgoingForContact(unifiedKey, messengerId, 24)
+        val allForContact = chatMessageDao.getRecentMessages(unifiedKey, messengerId, 36)
+        val globalOutgoing = chatMessageDao.getRecentOutgoingGlobal(36)
+        val contactStyleReport = UserStyleAnalyzer.analyzeOutgoing(outgoingForContact, allForContact)
+        val globalStyleReport = UserStyleAnalyzer.analyzeOutgoing(globalOutgoing)
+
         val messages = PromptBuilder.buildMessages(
             persona = persona,
-            contact = contact,
+            contact = contactDao.getByKey(unifiedKey) ?: contact,
             contactDisplayName = snapshot.contactName,
             messengerNameFa = MessengerApps.labelFa(snapshot.messengerId),
             isGroupChat = snapshot.isGroupChat,
             recentMessages = historyMessages,
             previousDraft = previousDraft,
             refineInstruction = refineInstruction,
-            overrideTone = overrideTone
+            overrideTone = overrideTone,
+            contactStyleReport = contactStyleReport,
+            globalStyleReport = globalStyleReport,
+            realContactSamples = contactStyleReport?.realSamples.orEmpty()
         )
 
         val result = apiClient.generateReply(config, messages)
@@ -428,13 +602,22 @@ class AssistantRepository(
                     refineInstruction = refineInstruction.orEmpty()
                 )
             )
+            // Quietly refresh AI style memory if enough new messages arrived
+            val latestContact = contactDao.getByKey(unifiedKey)
+            if (latestContact != null && outgoingForContact.size >= 6 &&
+                (latestContact.lastStyleAnalyzedCount == 0 ||
+                    outgoingForContact.size - latestContact.lastStyleAnalyzedCount >= 12)
+            ) {
+                maybeRefreshAiStyleMemory(latestContact, unifiedKey, messengerId, config)
+            }
         }
         return result
     }
 
     /**
      * Reviews the user's own typed draft, warns if the tone/timing feels off,
-     * and returns a polished, natural improved version grounded in stored conversation history.
+     * and returns a polished, natural improved version grounded in stored conversation history
+     * and the user's real texting DNA with this contact.
      */
     suspend fun reviewAndImproveDraft(
         snapshot: ConversationSnapshot,
@@ -448,6 +631,7 @@ class AssistantRepository(
         val config = configStore.getCurrent()
         val persona = getPersonaOrDefault()
         val unifiedKey = MessengerApps.normalizeContactKey(snapshot.contactName)
+        val messengerId = snapshot.messengerId.trim().lowercase()
         val contact = contactDao.getByKey(unifiedKey)
 
         if (snapshot.isHeaderVerified) {
@@ -461,15 +645,21 @@ class AssistantRepository(
             return DraftReviewResult.Error("متن حاوی کلمه کلیدی حساس است و برای حفظ حریم خصوصی به AI ارسال نشد.")
         }
 
+        val outgoingForContact = chatMessageDao.getRecentOutgoingForContact(unifiedKey, messengerId, 20)
+        val allForContact = chatMessageDao.getRecentMessages(unifiedKey, messengerId, 32)
+        val contactStyleReport = UserStyleAnalyzer.analyzeOutgoing(outgoingForContact, allForContact)
+
         val messages = PromptBuilder.buildDraftReviewMessages(
             persona = persona,
-            contact = contact,
+            contact = contactDao.getByKey(unifiedKey) ?: contact,
             contactDisplayName = snapshot.contactName,
             messengerNameFa = MessengerApps.labelFa(snapshot.messengerId),
             isGroupChat = snapshot.isGroupChat,
             recentMessages = historyMessages,
             userDraft = draft,
-            customImprovePrompt = config.improvePrompt
+            customImprovePrompt = config.improvePrompt,
+            contactStyleReport = contactStyleReport,
+            realContactSamples = contactStyleReport?.realSamples.orEmpty()
         )
 
         return when (val rawResult = apiClient.generateReply(config, messages, temperature = 0.55, maxTokens = 900)) {
