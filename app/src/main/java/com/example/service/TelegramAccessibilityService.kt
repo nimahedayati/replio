@@ -11,7 +11,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.example.NegarApplication
 import com.example.data.model.ConversationSnapshot
 import com.example.data.model.GenerationResult
+import com.example.data.model.MessengerApps
 import com.example.messenger.MessengerRegistry
+import com.example.messenger.SmsHistoryReader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 
 /**
@@ -179,7 +182,7 @@ class TelegramAccessibilityService : AccessibilityService() {
         val widthPx = resources.displayMetrics.widthPixels
         val heightPx = resources.displayMetrics.heightPixels
 
-        val snapshot = runCatching {
+        val rawSnapshot = runCatching {
             adapter.extractSnapshot(
                 rootNode = root,
                 packageName = packageName,
@@ -190,14 +193,38 @@ class TelegramAccessibilityService : AccessibilityService() {
         }.getOrNull()
 
         // Strictly allow floating dock ONLY inside verified non-channel chats
-        val isRealDirectOrGroupChat = snapshot != null &&
-            !snapshot.isChannel &&
-            snapshot.isHeaderVerified
+        val isRealDirectOrGroupChat = rawSnapshot != null &&
+            !rawSnapshot.isChannel &&
+            rawSnapshot.isHeaderVerified
 
         ConversationStateHolder.setInDirectChatScreen(isRealDirectOrGroupChat)
 
-        if (snapshot == null || snapshot.isChannel) {
+        if (rawSnapshot == null || rawSnapshot.isChannel) {
             return null
+        }
+
+        // For Google Messages (SMS): NEVER scrape SMS bubbles via Accessibility — read real history
+        // directly from Android's `content://sms` provider on Dispatchers.IO!
+        val snapshot = if (rawSnapshot.messengerId == MessengerApps.SMS) {
+            withContext(Dispatchers.IO) {
+                val resolvedName = SmsHistoryReader.resolveContactName(
+                    this@TelegramAccessibilityService,
+                    rawSnapshot.contactName
+                ).ifBlank { rawSnapshot.contactName }
+                val smsMessages = SmsHistoryReader.readMessagesForContact(
+                    context = this@TelegramAccessibilityService,
+                    contactNameOrNumber = rawSnapshot.contactName,
+                    maxMessages = maxOf(config.contextWindowSize, 60)
+                )
+                val smsSig = "SMS:$resolvedName:${smsMessages.size}:${smsMessages.lastOrNull()?.messageTimestampMillis ?: 0L}"
+                rawSnapshot.copy(
+                    contactName = resolvedName,
+                    messages = smsMessages,
+                    signature = smsSig
+                )
+            }
+        } else {
+            rawSnapshot
         }
 
         val isChanged = snapshot.signature != lastSignature
@@ -242,7 +269,7 @@ class TelegramAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Reads the live draft text currently sitting in Telegram's composer box.
+     * Reads the live draft text currently sitting in the active messenger's composer box.
      */
     fun captureCurrentComposerText(): String {
         val root = findTargetMessengerRoot() ?: return ""
@@ -252,8 +279,8 @@ class TelegramAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Inserts the generated draft into Telegram's composer EditText WITHOUT sending.
-     * Falls back to copying to clipboard if Telegram rejects ACTION_SET_TEXT.
+     * Inserts the generated draft into the active messenger's composer EditText WITHOUT sending.
+     * Falls back to copying to clipboard if the app rejects ACTION_SET_TEXT.
      */
     fun insertDraftIntoActiveChat(draftText: String): Boolean {
         val text = draftText.trim()
@@ -266,7 +293,7 @@ class TelegramAccessibilityService : AccessibilityService() {
             if (adapter != null) {
                 val ok = runCatching { adapter.insertDraftOnly(activeRoot, text) }.getOrDefault(false)
                 if (ok) {
-                    ConversationStateHolder.setStatusMessage("پیش‌نویس در کادر تایپ تلگرام قرار گرفت.")
+                    ConversationStateHolder.setStatusMessage("پیش‌نویس در کادر تایپ قرار گرفت.")
                     return true
                 }
             }

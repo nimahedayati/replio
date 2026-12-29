@@ -185,6 +185,7 @@ fun NegarApp(viewModel: MainViewModel) {
                             telegramPackages = viewModel.messengerRegistry.allSupportedPackages(),
                             onToggleActive = viewModel::toggleAssistantActive,
                             onRefreshPermissions = viewModel::refreshPermissions,
+                            onSyncAllSms = viewModel::syncAllSmsConversations,
                             onOpenSettings = { currentTab = NegarTab.SETTINGS },
                             onOpenSandbox = { showSandbox = true },
                             onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
@@ -209,6 +210,8 @@ fun NegarApp(viewModel: MainViewModel) {
                                     appCounts = messageCountsByContact[selectedContact.contactKey].orEmpty(),
                                     observeMessages = viewModel::observeMessagesForContact,
                                     onClearAppHistory = viewModel::clearHistoryForContactAndApp,
+                                    readSmsGranted = permissions.readSmsGranted,
+                                    onSyncSmsForContact = viewModel::syncSmsForContact,
                                     onBack = { selectedHistoryContactKey = null }
                                 )
                             } else {

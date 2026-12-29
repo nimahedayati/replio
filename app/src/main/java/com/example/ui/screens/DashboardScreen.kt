@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +73,7 @@ fun DashboardScreen(
     telegramPackages: Set<String>,
     onToggleActive: () -> Unit,
     onRefreshPermissions: () -> Unit,
+    onSyncAllSms: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSandbox: () -> Unit,
     onShowMessage: (String) -> Unit
@@ -80,6 +82,14 @@ fun DashboardScreen(
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { onRefreshPermissions() }
+    val smsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        onRefreshPermissions()
+        if (results[Manifest.permission.READ_SMS] == true) {
+            onSyncAllSms()
+        }
+    }
 
     val allCoreReady = permissions.overlayGranted && permissions.accessibilityEnabled && config.isReadyForRequests
 
@@ -110,7 +120,7 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.height(2.dp))
                         StatusPill(
                             label = when {
-                                isOverlayRunning && isAssistantActive -> "فعال روی تلگرام"
+                                isOverlayRunning && isAssistantActive -> "فعال روی تلگرام و پیامک"
                                 isOverlayRunning -> "دکمه‌ها باز است"
                                 allCoreReady -> "آماده اجرا"
                                 else -> "نیاز به تنظیم"
@@ -137,51 +147,51 @@ fun DashboardScreen(
             // Primary minimal controls
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            if (!permissions.overlayGranted) {
+                                SystemPermissionsHelper.openOverlaySettings(context)
+                                onShowMessage("مجوز نمایش روی سایر برنامه‌ها را فعال کنید")
+                            } else if (isOverlayRunning) {
+                                FloatingOverlayService.stop(context)
+                            } else {
+                                FloatingOverlayService.start(context)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("toggle_overlay_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        colors = if (isOverlayRunning) {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        } else {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (isOverlayRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isOverlayRunning) "بستن دکمه‌های شناور" else "اجرای دکمه‌های شناور",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Button(
-                            onClick = {
-                                if (!permissions.overlayGranted) {
-                                    SystemPermissionsHelper.openOverlaySettings(context)
-                                    onShowMessage("مجوز نمایش روی سایر برنامه‌ها را فعال کنید")
-                                } else if (isOverlayRunning) {
-                                    FloatingOverlayService.stop(context)
-                                } else {
-                                    FloatingOverlayService.start(context)
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .height(48.dp)
-                                .testTag("toggle_overlay_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                            colors = if (isOverlayRunning) {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            } else {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (isOverlayRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isOverlayRunning) "بستن دکمه‌های شناور" else "اجرای دکمه‌های شناور",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-
                         OutlinedButton(
                             onClick = {
                                 if (!SystemPermissionsHelper.launchTelegram(context, telegramPackages)) {
@@ -189,7 +199,7 @@ fun DashboardScreen(
                                 }
                             },
                             modifier = Modifier
-                                .weight(0.85f)
+                                .weight(1f)
                                 .height(48.dp)
                                 .testTag("open_telegram_button"),
                             shape = RoundedCornerShape(10.dp),
@@ -200,8 +210,30 @@ fun DashboardScreen(
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text("تلگرام", style = MaterialTheme.typography.labelLarge)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (!SystemPermissionsHelper.launchGoogleMessages(context)) {
+                                    onShowMessage("برنامه Google Messages روی این دستگاه پیدا نشد")
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("open_sms_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Sms,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("پیامک", style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
@@ -220,7 +252,7 @@ fun DashboardScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "خواندن چت تلگرام",
+                                    text = "خواندن چت و پیامک",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -242,7 +274,7 @@ fun DashboardScreen(
 
             // Ultra-compact guide for the dual floating buttons
             item {
-                SectionCard(title = "نحوه استفاده روی تلگرام") {
+                SectionCard(title = "نحوه استفاده روی تلگرام و پیامک") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -300,12 +332,40 @@ fun DashboardScreen(
                 SectionCard(title = "راه‌اندازی") {
                     PermissionStepCard(
                         title = "دسترسی‌پذیری (Accessibility)",
-                        description = if (isAccessibilityConnected) "متصل به تلگرام" else "برای خواندن پیام و قرار دادن متن",
+                        description = if (isAccessibilityConnected) "متصل به تلگرام و پیامک" else "تشخیص چت و قرار دادن متن",
                         isGranted = permissions.accessibilityEnabled,
                         icon = Icons.Rounded.AccessibilityNew,
                         testTag = "permission_accessibility_card",
                         showDivider = true,
                         onClick = { SystemPermissionsHelper.openAccessibilitySettings(context) }
+                    )
+
+                    PermissionStepCard(
+                        title = "خواندن پیامک (Google Messages)",
+                        description = when {
+                            permissions.readSmsGranted && permissions.readContactsGranted ->
+                                "فعال بدون تغییر پیامک پیش‌فرض · برای همگام‌سازی بزنید"
+                            permissions.readSmsGranted ->
+                                "پیامک فعال — برای نام مخاطبین مجوز را کامل کنید"
+                            else ->
+                                "خواندن مستقیم پیامک بدون تغییر برنامه پیش‌فرض"
+                        },
+                        isGranted = permissions.readSmsGranted,
+                        icon = Icons.Rounded.Sms,
+                        testTag = "permission_sms_card",
+                        showDivider = true,
+                        onClick = {
+                            if (permissions.readSmsGranted && permissions.readContactsGranted) {
+                                onSyncAllSms()
+                            } else {
+                                smsLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.READ_SMS,
+                                        Manifest.permission.READ_CONTACTS
+                                    )
+                                )
+                            }
+                        }
                     )
 
                     PermissionStepCard(

@@ -75,9 +75,38 @@ object SystemPermissionsHelper {
         }
     }
 
+    fun hasReadSmsPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasReadContactsPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isGoogleMessagesInstalled(context: Context): Boolean {
+        return context.packageManager.getLaunchIntentForPackage(GOOGLE_MESSAGES_PKG) != null
+    }
+
+    fun launchGoogleMessages(context: Context): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(GOOGLE_MESSAGES_PKG)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ?: return false
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     fun launchTelegram(context: Context, packages: Set<String>): Boolean {
         val pm = context.packageManager
-        val pkg = findInstalledTelegramPackage(context, packages) ?: return false
+        val telegramOnly = packages.filterNot { it == GOOGLE_MESSAGES_PKG }.toSet()
+        val pkg = findInstalledTelegramPackage(context, telegramOnly) ?: return false
         val intent = pm.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ?: return false
         return runCatching {
@@ -85,4 +114,6 @@ object SystemPermissionsHelper {
             true
         }.getOrDefault(false)
     }
+
+    private const val GOOGLE_MESSAGES_PKG = "com.google.android.apps.messaging"
 }

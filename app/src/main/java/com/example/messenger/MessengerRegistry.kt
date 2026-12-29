@@ -5,7 +5,7 @@ package com.example.messenger
  * Phase 1 registers TelegramAdapter only.
  */
 class MessengerRegistry(
-    adapters: List<MessengerAdapter> = listOf(TelegramAdapter())
+    adapters: List<MessengerAdapter> = listOf(TelegramAdapter(), GoogleMessagesAdapter())
 ) {
     private val adapterList: List<MessengerAdapter> = adapters
 

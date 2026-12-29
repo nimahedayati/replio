@@ -398,7 +398,7 @@ class FloatingOverlayService : Service() {
                 ?: ConversationStateHolder.activeSnapshot.value
 
             if (freshSnapshot == null) {
-                showErrorBanner("چت تلگرام پیدا نشد. ابتدا یک گفتگو را باز کنید.")
+                showErrorBanner("چت فعالی پیدا نشد. ابتدا یک گفتگو را باز کنید.")
                 setLoadingState(null)
                 return@launch
             }
@@ -431,13 +431,13 @@ class FloatingOverlayService : Service() {
                 ?: ""
 
             if (freshSnapshot == null) {
-                showErrorBanner("چت تلگرام پیدا نشد. ابتدا یک گفتگو را باز کنید.")
+                showErrorBanner("چت فعالی پیدا نشد. ابتدا یک گفتگو را باز کنید.")
                 setLoadingState(null)
                 return@launch
             }
 
             if (userDraft.isBlank()) {
-                showErrorBanner("اول متن خودتان را در کادر تایپ تلگرام بنویسید.")
+                showErrorBanner("اول متن خودتان را در کادر تایپ بنویسید.")
                 setLoadingState(null)
                 return@launch
             }

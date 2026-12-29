@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +60,8 @@ fun ContactHistoryScreen(
     appCounts: Map<String, Int>,
     observeMessages: (String, String) -> Flow<List<ChatMessageEntity>>,
     onClearAppHistory: (String, String) -> Unit,
+    readSmsGranted: Boolean = false,
+    onSyncSmsForContact: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -82,6 +85,11 @@ fun ContactHistoryScreen(
     val messages by messagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val listState = rememberLazyListState()
+    LaunchedEffect(selectedApp, readSmsGranted, contact.contactKey) {
+        if (selectedApp == MessengerApps.SMS && readSmsGranted) {
+            onSyncSmsForContact(contact.displayName)
+        }
+    }
     LaunchedEffect(selectedApp, messages.size) {
         if (messages.isNotEmpty()) {
             listState.scrollToItem(messages.lastIndex)
@@ -127,6 +135,19 @@ fun ContactHistoryScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (selectedApp == MessengerApps.SMS && readSmsGranted) {
+                IconButton(
+                    onClick = { onSyncSmsForContact(contact.displayName) },
+                    modifier = Modifier.testTag("history_sync_sms_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "همگام‌سازی پیامک‌های ${contact.displayName}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
             if (messages.isNotEmpty()) {
                 IconButton(
@@ -187,7 +208,15 @@ fun ContactHistoryScreen(
                         EmptyStateBox(
                             icon = Icons.Rounded.ChatBubbleOutline,
                             title = "تاریخچه $selectedAppLabel خالی است",
-                            message = "با باز کردن یا اسکرول کردن چت این مخاطب در $selectedAppLabel، پیام‌ها به‌صورت خودکار و بدون تکرار اینجا ذخیره می‌شوند."
+                            message = if (selectedApp == MessengerApps.SMS) {
+                                if (readSmsGranted) {
+                                    "پیامکی برای «${contact.displayName}» در تاریخچه گوشی پیدا نشد. با دکمه تازه‌سازی بالا می‌توانید دوباره بررسی کنید."
+                                } else {
+                                    "برای خواندن مستقیم تاریخچه Google Messages بدون تغییر برنامه پیش‌فرض، مجوز خواندن پیامک را از صفحه خانه فعال کنید."
+                                }
+                            } else {
+                                "با باز کردن یا اسکرول کردن چت این مخاطب در $selectedAppLabel، پیام‌ها به‌صورت خودکار و بدون تکرار اینجا ذخیره می‌شوند."
+                            }
                         )
                     }
                 } else {

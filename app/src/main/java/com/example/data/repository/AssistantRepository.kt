@@ -104,6 +104,56 @@ class AssistantRepository(
     }
 
     /**
+     * Syncs real SMS history for a single contact directly from Android's `content://sms`
+     * provider (zero Accessibility scraping) and stores it under `(unifiedKey, MessengerApps.SMS)`.
+     */
+    suspend fun syncSmsForContact(context: android.content.Context, displayName: String): Int {
+        if (!com.example.messenger.SmsHistoryReader.hasReadSmsPermission(context)) return 0
+        val cleanName = displayName.trim()
+        if (cleanName.isBlank()) return 0
+
+        val smsMessages = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            com.example.messenger.SmsHistoryReader.readMessagesForContact(context, cleanName, maxMessages = 100)
+        }
+        if (smsMessages.isEmpty()) return 0
+
+        val snapshot = ConversationSnapshot(
+            messengerId = MessengerApps.SMS,
+            packageName = "com.google.android.apps.messaging",
+            contactName = cleanName,
+            isHeaderVerified = true,
+            messages = smsMessages,
+            signature = "sms_sync_${cleanName}_${smsMessages.size}_${smsMessages.lastOrNull()?.messageTimestampMillis ?: 0L}"
+        )
+        return persistObservedMessages(snapshot)
+    }
+
+    /**
+     * Imports recent SMS conversations from `content://sms` into unified contacts with
+     * separate SMS message histories (never changing the default SMS app).
+     */
+    suspend fun syncAllSmsConversations(context: android.content.Context): Int {
+        if (!com.example.messenger.SmsHistoryReader.hasReadSmsPermission(context)) return 0
+        val threads = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            com.example.messenger.SmsHistoryReader.readRecentThreads(context, maxThreads = 50, maxMessagesPerThread = 45)
+        }
+        var totalSaved = 0
+        for (thread in threads) {
+            if (thread.displayName.isBlank() || thread.messages.isEmpty()) continue
+            val snapshot = ConversationSnapshot(
+                messengerId = MessengerApps.SMS,
+                packageName = "com.google.android.apps.messaging",
+                contactName = thread.displayName,
+                isHeaderVerified = true,
+                messages = thread.messages,
+                signature = "sms_bulk_${thread.displayName}_${thread.messages.size}"
+            )
+            totalSaved += persistObservedMessages(snapshot)
+        }
+        return totalSaved
+    }
+
+    /**
      * Updates or creates the unified contact record only when the header is strictly verified.
      */
     suspend fun recordObservedContact(

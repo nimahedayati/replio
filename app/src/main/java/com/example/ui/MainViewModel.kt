@@ -30,7 +30,10 @@ data class PermissionStatus(
     val overlayGranted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
     val notificationGranted: Boolean = true,
-    val telegramInstalled: Boolean = false
+    val readSmsGranted: Boolean = false,
+    val readContactsGranted: Boolean = false,
+    val telegramInstalled: Boolean = false,
+    val googleMessagesInstalled: Boolean = false
 )
 
 data class SandboxUiState(
@@ -112,15 +115,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPermissions() {
         val ctx = getApplication<Application>()
+        val telegramOnlyPackages = messengerRegistry.allSupportedPackages()
+            .filterNot { it == "com.google.android.apps.messaging" }
+            .toSet()
         _permissions.value = PermissionStatus(
             overlayGranted = SystemPermissionsHelper.hasOverlayPermission(ctx),
             accessibilityEnabled = SystemPermissionsHelper.isAccessibilityServiceEnabled(ctx),
             notificationGranted = SystemPermissionsHelper.hasNotificationPermission(ctx),
+            readSmsGranted = SystemPermissionsHelper.hasReadSmsPermission(ctx),
+            readContactsGranted = SystemPermissionsHelper.hasReadContactsPermission(ctx),
             telegramInstalled = SystemPermissionsHelper.findInstalledTelegramPackage(
                 ctx,
-                messengerRegistry.allSupportedPackages()
-            ) != null
+                telegramOnlyPackages
+            ) != null,
+            googleMessagesInstalled = SystemPermissionsHelper.isGoogleMessagesInstalled(ctx)
         )
+    }
+
+    fun syncSmsForContact(displayName: String) {
+        val ctx = getApplication<Application>()
+        if (!SystemPermissionsHelper.hasReadSmsPermission(ctx)) return
+        viewModelScope.launch {
+            repository.syncSmsForContact(ctx, displayName)
+        }
+    }
+
+    fun syncAllSmsConversations() {
+        val ctx = getApplication<Application>()
+        if (!SystemPermissionsHelper.hasReadSmsPermission(ctx)) {
+            _snackbarMessage.value = "ابتدا مجوز خواندن پیامک را فعال کنید"
+            return
+        }
+        viewModelScope.launch {
+            val count = repository.syncAllSmsConversations(ctx)
+            _snackbarMessage.value = if (count > 0) {
+                "$count پیامک جدید همگام‌سازی شد"
+            } else {
+                "تاریخچه پیامک‌ها به‌روز است"
+            }
+        }
     }
 
     fun toggleAssistantActive() {
